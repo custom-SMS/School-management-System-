@@ -7,7 +7,18 @@ import { useBranch } from '../../hooks/useBranch';
 import {
   showConfirmDialog,
   showDangerConfirmDialog,
+  showSuccessAlert,
+  showErrorAlert,
 } from '../../utils/sweetAlert';
+import { GRADES } from '../../constants/school';
+
+const getNextGrade = (grade) => {
+  const idx = GRADES.indexOf(grade);
+  if (idx === -1 || idx === GRADES.length - 1) return null;
+  return GRADES[idx + 1];
+};
+
+const isTerminalGrade = (grade) => grade === GRADES[GRADES.length - 1];
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString() : '—');
 // date -> yyyy-mm-dd for <input type="date">
@@ -49,6 +60,16 @@ export default function AcademicYears() {
   const [archiving, setArchiving] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [promoteTargetYearId, setPromoteTargetYearId] = useState('');
+
+  // Bulk promote review modal state
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [reviewSourceYear, setReviewSourceYear] = useState(null);
+  const [reviewTargetYear, setReviewTargetYear] = useState(null);
+  const [reviewStudents, setReviewStudents] = useState([]);
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [repeatedStudentIds, setRepeatedStudentIds] = useState(new Set());
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentGradeFilter, setStudentGradeFilter] = useState('All');
 
   const fetchYears = async () => {
     try {
@@ -301,30 +322,109 @@ export default function AcademicYears() {
     }
   };
 
-  const handleBulkPromote = async (sourceYear, targetYearId) => {
+  const handleOpenPromoteModal = async (sourceYear, targetYearId) => {
     if (!targetYearId) {
       toast.error('Please select a target year for promotion.');
       return;
     }
-    const targetYear = years.find(y => y.id === targetYearId);
+    const targetYear = years.find((y) => y.id === targetYearId);
+    if (!targetYear) {
+      toast.error('Target year not found.');
+      return;
+    }
+    setReviewSourceYear(sourceYear);
+    setReviewTargetYear(targetYear);
+    setReviewModalOpen(true);
+    setLoadingStudents(true);
+    setRepeatedStudentIds(new Set());
+    setStudentSearch('');
+    setStudentGradeFilter('All');
+    try {
+      const res = await axios.get(`/academic-years/${sourceYear.id}/enrolled-students`);
+      setReviewStudents(res.data || []);
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to fetch enrolled students.');
+      setReviewModalOpen(false);
+    } finally {
+      setLoadingStudents(false);
+    }
+  };
+
+  const toggleRepeat = (studentId) => {
+    setRepeatedStudentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) {
+        next.delete(studentId);
+      } else {
+        next.add(studentId);
+      }
+      return next;
+    });
+  };
+
+  const handleSetAllInFilter = (action) => {
+    setRepeatedStudentIds((prev) => {
+      const next = new Set(prev);
+      filteredReviewStudents.forEach((s) => {
+        if (action === 'repeat') {
+          next.add(s.studentId);
+        } else {
+          next.delete(s.studentId);
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleExecutePromotion = async () => {
+    if (!reviewTargetYear || !reviewSourceYear) return;
+
     const result = await showConfirmDialog({
-      title: 'Bulk Promote Students?',
-      text: `Promote all enrolled students from "${sourceYear.year}" to "${targetYear.year}"? Students in their final grade will be marked as Graduated.`,
-      confirmButtonText: 'Yes, Promote',
+      title: 'Execute Bulk Promotion?',
+      text: `Promote ${reviewStudents.length} student(s) from "${reviewSourceYear.year}" into "${reviewTargetYear.year}"? (${repeatedStudentIds.size} will repeat their current grade). Sections will be automatically assigned based on capacity.`,
+      confirmButtonText: 'Yes, Execute Promotion',
     });
     if (!result.isConfirmed) return;
+
     setPromoting(true);
     try {
-      const res = await axios.post(`/academic-years/${targetYearId}/promote-students`, {
-        sourceAcademicYearId: sourceYear.id
+      const res = await axios.post(`/academic-years/${reviewTargetYear.id}/promote-students`, {
+        sourceAcademicYearId: reviewSourceYear.id,
+        repeatedStudentIds: Array.from(repeatedStudentIds),
       });
-      toast.success(res.data.message || 'Students promoted successfully.');
+      setReviewModalOpen(false);
+      showSuccessAlert(
+        'Promotion Complete',
+        `${res.data.promoted} promoted, ${res.data.repeated} repeated, ${res.data.graduated} graduated${res.data.skipped ? `, ${res.data.skipped} skipped` : ''}.`
+      );
+      if (res.data.errors && res.data.errors.length > 0) {
+        toast.warning(`${res.data.errors.length} student(s) encountered issues during promotion.`);
+      }
+      fetchYears();
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to promote students');
+      showErrorAlert('Promotion Failed', err.response?.data?.message || 'Failed to promote students');
     } finally {
       setPromoting(false);
     }
   };
+
+  const filteredReviewStudents = reviewStudents.filter((s) => {
+    const matchesSearch =
+      !studentSearch ||
+      s.name?.toLowerCase().includes(studentSearch.toLowerCase()) ||
+      s.studentCode?.toLowerCase().includes(studentSearch.toLowerCase());
+    const matchesGrade = studentGradeFilter === 'All' || s.grade === studentGradeFilter;
+    return matchesSearch && matchesGrade;
+  });
+
+  const availableReviewGrades = ['All', ...Array.from(new Set(reviewStudents.map((s) => s.grade).filter(Boolean)))];
+
+  const totalEnrolledCount = reviewStudents.length;
+  const totalRepeatedCount = repeatedStudentIds.size;
+  const totalGraduatingCount = reviewStudents.filter(
+    (s) => isTerminalGrade(s.grade) && !repeatedStudentIds.has(s.studentId)
+  ).length;
+  const totalPromotedCount = Math.max(0, totalEnrolledCount - totalRepeatedCount - totalGraduatingCount);
 
   const activeYear = years.find(y => y.isActive);
 
@@ -393,6 +493,229 @@ export default function AcademicYears() {
         </div>
       )}
 
+      {/* Bulk Promote Review Modal */}
+      {reviewModalOpen && reviewSourceYear && reviewTargetYear && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Header */}
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-lg font-bold text-slate-900">Pre-Promotion Student Review</h3>
+                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                    Step 1 of 2
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-slate-500 mt-0.5">
+                  Promoting from <strong className="text-slate-800">{reviewSourceYear.year}</strong> → <strong className="text-slate-800">{reviewTargetYear.year}</strong>. Sections will auto-fill by capacity.
+                </p>
+              </div>
+              <button
+                onClick={() => setReviewModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 text-xl p-1 rounded-lg hover:bg-slate-100 transition"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Content area */}
+            {loadingStudents ? (
+              <div className="p-12 text-center text-slate-400 text-sm flex flex-col items-center justify-center gap-2">
+                <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                <span>Loading enrolled students for review...</span>
+              </div>
+            ) : reviewStudents.length === 0 ? (
+              <div className="p-12 text-center text-slate-500 text-sm">
+                <p className="font-semibold text-slate-700 mb-1">No Active Students Found</p>
+                <p className="text-xs text-slate-400">There are no active enrolled students found in {reviewSourceYear.year} to promote.</p>
+              </div>
+            ) : (
+              <>
+                {/* Stats Bar */}
+                <div className="px-6 py-3 bg-slate-50/40 border-b border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div className="p-2 rounded-xl bg-slate-100/80 border border-slate-200/60">
+                    <div className="text-base font-black text-slate-800">{totalEnrolledCount}</div>
+                    <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Total Students</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200/60">
+                    <div className="text-base font-black text-emerald-700">{totalPromotedCount}</div>
+                    <div className="text-[11px] font-semibold text-emerald-600 uppercase tracking-wider">Will Promote</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-amber-50 border border-amber-200/60">
+                    <div className="text-base font-black text-amber-700">{totalRepeatedCount}</div>
+                    <div className="text-[11px] font-semibold text-amber-600 uppercase tracking-wider">Will Repeat</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-purple-50 border border-purple-200/60">
+                    <div className="text-base font-black text-purple-700">{totalGraduatingCount}</div>
+                    <div className="text-[11px] font-semibold text-purple-600 uppercase tracking-wider">Graduating</div>
+                  </div>
+                </div>
+
+                {/* Filter and Quick Action Toolbar */}
+                <div className="px-6 py-3 border-b border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 bg-white">
+                  <div className="flex items-center gap-2 w-full sm:w-auto flex-1">
+                    <input
+                      type="text"
+                      placeholder="Search student by name or ID..."
+                      value={studentSearch}
+                      onChange={(e) => setStudentSearch(e.target.value)}
+                      className="w-full sm:w-64 border border-slate-200 rounded-lg px-3 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    />
+                    <select
+                      value={studentGradeFilter}
+                      onChange={(e) => setStudentGradeFilter(e.target.value)}
+                      className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      {availableReviewGrades.map((g) => (
+                        <option key={g} value={g}>{g === 'All' ? 'All Grades' : g}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2 self-end sm:self-auto shrink-0 text-xs">
+                    <span className="text-slate-400 font-medium text-[11px]">Filtered ({filteredReviewStudents.length}):</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSetAllInFilter('promote')}
+                      className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition"
+                    >
+                      Promote All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetAllInFilter('repeat')}
+                      className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 transition"
+                    >
+                      Repeat All
+                    </button>
+                  </div>
+                </div>
+
+                {/* Scrollable Table */}
+                <div className="flex-1 overflow-y-auto max-h-[46vh] px-6 py-2">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="sticky top-0 bg-white z-10 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2.5 px-3 font-bold text-slate-500 uppercase tracking-wider text-[10px]">Student</th>
+                        <th className="py-2.5 px-3 font-bold text-slate-500 uppercase tracking-wider text-[10px]">Current Grade / Section</th>
+                        <th className="py-2.5 px-3 font-bold text-slate-500 uppercase tracking-wider text-[10px]">Next Year Action</th>
+                        <th className="py-2.5 px-3 font-bold text-slate-500 uppercase tracking-wider text-[10px] text-right">Decision Toggle</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredReviewStudents.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-slate-400 text-xs italic">
+                            No students match your search/filter criteria.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredReviewStudents.map((s) => {
+                          const isRepeated = repeatedStudentIds.has(s.studentId);
+                          const isGraduating = isTerminalGrade(s.grade) && !isRepeated;
+                          const nextGrade = getNextGrade(s.grade);
+
+                          return (
+                            <tr key={s.studentId} className={`hover:bg-slate-50/80 transition ${isRepeated ? 'bg-amber-50/20' : ''}`}>
+                              <td className="py-2.5 px-3">
+                                <div className="font-bold text-slate-900">{s.name}</div>
+                                <div className="text-[11px] text-slate-400 font-mono">{s.studentCode || 'No Code'}</div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="font-semibold text-slate-700">{s.grade}</span>
+                                {s.section && (
+                                  <span className="ml-1.5 text-slate-500 text-[11px]">({s.section})</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                {isRepeated ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-amber-100 text-amber-800">
+                                    ↺ Repeat {s.grade}
+                                  </span>
+                                ) : isGraduating ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-purple-100 text-purple-800">
+                                    🎓 Graduate
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-100 text-emerald-800">
+                                    ✓ Promote to {nextGrade || 'Next Grade'}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isRepeated) toggleRepeat(s.studentId);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                                      !isRepeated
+                                        ? 'bg-emerald-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Promote
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!isRepeated) toggleRepeat(s.studentId);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                                      isRepeated
+                                        ? 'bg-amber-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                  >
+                                    Repeat
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Modal Footer */}
+                <div className="px-6 py-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50/80">
+                  <div className="text-xs text-slate-500 font-medium text-center sm:text-left">
+                    Ready to execute: <strong className="text-emerald-700">{totalPromotedCount}</strong> promoted · <strong className="text-amber-700">{totalRepeatedCount}</strong> repeated · <strong className="text-purple-700">{totalGraduatingCount}</strong> graduated
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setReviewModalOpen(false)}
+                      disabled={promoting}
+                      className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExecutePromotion}
+                      disabled={promoting || reviewStudents.length === 0}
+                      className="rounded-xl bg-[#203e4f] px-5 py-2 text-xs font-bold text-white hover:bg-[#172d3a] transition disabled:opacity-50 shadow-sm flex items-center gap-2"
+                    >
+                      {promoting ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                          <span>Processing Promotion...</span>
+                        </>
+                      ) : (
+                        `Confirm & Execute Promotion`
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Active year + semester banner */}
       {activeYear && (
         <div className="mb-6 rounded-xl bg-emerald-50 border border-emerald-200 p-4 sm:px-6 sm:py-4 space-y-4">
@@ -443,11 +766,11 @@ export default function AcademicYears() {
                     ))}
                   </select>
                   <button
-                    onClick={() => handleBulkPromote(activeYear, promoteTargetYearId)}
+                    onClick={() => handleOpenPromoteModal(activeYear, promoteTargetYearId)}
                     disabled={promoting}
                     className="text-xs font-bold bg-blue-100 text-blue-800 hover:bg-blue-200 px-3 py-1.5 rounded-lg transition disabled:opacity-50 shadow-xs whitespace-nowrap"
                   >
-                    {promoting ? 'Promoting...' : 'Bulk Promote'}
+                    Bulk Promote
                   </button>
                 </div>
               </div>

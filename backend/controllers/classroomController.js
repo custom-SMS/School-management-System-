@@ -15,6 +15,7 @@ const { ensureHomeroomAssignmentAllowed, resolveClassHomeroomTeacherId } = requi
 const { createClassSchema, updateClassSchema, saveGradesSchema, recordAttendanceSchema } = require('../utils/validation');
 const { checkHistoricalAccess } = require('../utils/historicalCorrection');
 const { compileClassReportCards } = require('./reportCardController');
+const { GRADE_ORDER } = require('../utils/gradeOrder');
 
 const { getActiveAcademicYear } = require('../utils/academicYear');
 
@@ -37,23 +38,9 @@ const cleanGradeName = (name) => {
     .replace(/grade|class/g, '');
 };
 
-const ALLOWED_CLASS_NAMES = [
-  'Nursery',
-  'LKG',
-  'UKG',
-  'Grade 1',
-  'Grade 2',
-  'Grade 3',
-  'Grade 4',
-  'Grade 5',
-  'Grade 6',
-  'Grade 7',
-  'Grade 8',
-  'Grade 9',
-  'Grade 10',
-  'Grade 11',
-  'Grade 12'
-];
+// Single source of truth — matches GRADE_ORDER in utils/gradeOrder.js
+const ALLOWED_CLASS_NAMES = GRADE_ORDER;
+
 
 const getTeacherProfile = async (userId) => {
   return prisma.teacher.findUnique({

@@ -3,6 +3,7 @@ const { logActivity } = require('../middleware/auditLogger');
 const { isRegistrationOpen } = require('../utils/academicYear');
 const { seedSemestersForYear } = require('./semesterController');
 const { generateEditToken } = require('../middleware/historicalEditProtection');
+const { getNextGrade, isTerminalGrade } = require('../utils/gradeOrder');
 
 // Validate a registration window pair. Returns an error string or null.
 const validateWindow = (start, end) => {
@@ -371,11 +372,14 @@ const archiveReportCards = async (req, res) => {
   }
 };
 
-// Bulk promote all currently Enrolled students from one year to the next grade in a target year
+// Bulk promote all currently Enrolled students from one year to the next grade in a target year.
+// Accepts optional repeatedStudentIds: string[] — those students stay in same grade with status 'Repeated'.
+// After creating each enrollment, attempts to auto-assign the student to a section in the target year
+// (fills sections in alphabetical order up to their capacity).
 const promoteStudentsBulk = async (req, res) => {
   try {
     const { id: targetYearId } = req.params;
-    const { sourceAcademicYearId } = req.body;
+    const { sourceAcademicYearId, repeatedStudentIds = [] } = req.body;
 
     if (!sourceAcademicYearId) {
       return res.status(400).json({ message: 'sourceAcademicYearId is required.' });
@@ -391,6 +395,7 @@ const promoteStudentsBulk = async (req, res) => {
     if (!sourceYear) return res.status(404).json({ message: 'Source academic year not found.' });
     if (!targetYear) return res.status(404).json({ message: 'Target academic year not found.' });
 
+    // Fetch all active enrollments from the source year
     let enrollments = await prisma.enrollment.findMany({
       where: {
         academicYearId: sourceAcademicYearId,
@@ -399,36 +404,54 @@ const promoteStudentsBulk = async (req, res) => {
       include: { student: { select: { id: true, grade: true, studentId: true } } }
     });
 
-    // Fallback: If no explicit enrollment records found for source year, fetch active students
+    // Fallback: if no explicit enrollments exist, use all active students
     if (enrollments.length === 0) {
       const activeStudents = await prisma.student.findMany({
         where: { user: { isActive: true } },
         select: { id: true, grade: true, studentId: true }
       });
-      enrollments = activeStudents.map((s) => ({
-        student: s,
-        grade: s.grade,
-      }));
+      enrollments = activeStudents.map((s) => ({ student: s, grade: s.grade }));
     }
 
-    const gradeOrder = [
-      'Kindergarten', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5',
-      'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'
-    ];
+    // Pre-load all sections in the target year, ordered alphabetically by name.
+    // Used for auto-assigning sections by capacity (fill A → B → C ...).
+    const targetSections = await prisma.section.findMany({
+      where: { academicYearId: targetYearId },
+      include: {
+        class: { select: { name: true, stream: true } },
+        _count: { select: { enrollments: true } }
+      },
+      orderBy: { name: 'asc' }
+    });
 
-    const getNextGrade = (currentGrade) => {
-      const idx = gradeOrder.indexOf(currentGrade);
-      if (idx === -1 || idx === gradeOrder.length - 1) return null;
-      return gradeOrder[idx + 1];
+    // Build a lookup: targetGrade → sections with remaining capacity (mutable count)
+    const sectionsByGrade = {};
+    for (const sec of targetSections) {
+      const gradeKey = sec.class?.name || '';
+      if (!sectionsByGrade[gradeKey]) sectionsByGrade[gradeKey] = [];
+      sectionsByGrade[gradeKey].push({
+        id: sec.id,
+        capacity: sec.capacity,
+        currentCount: sec._count.enrollments // incremented as we assign
+      });
+    }
+
+    // Helper: find the first section for a grade that still has room
+    const findAvailableSection = (grade) => {
+      const sections = sectionsByGrade[grade] || [];
+      return sections.find(s => s.currentCount < s.capacity) || null;
     };
 
+    const repeatedSet = new Set(repeatedStudentIds);
     let promoted = 0;
-    let skipped = 0;
     let graduated = 0;
+    let repeated = 0;
+    let skipped = 0;
     const errors = [];
 
     for (const enrollment of enrollments) {
       const student = enrollment.student;
+      const currentGrade = enrollment.grade || student.grade;
 
       // Skip if already enrolled in target year
       const existing = await prisma.enrollment.findFirst({
@@ -436,35 +459,64 @@ const promoteStudentsBulk = async (req, res) => {
       });
       if (existing) { skipped++; continue; }
 
-      const nextGrade = getNextGrade(enrollment.grade);
-
       try {
-        if (nextGrade === null) {
-          // Final grade — mark as graduated
+        // ── Repeated student ──────────────────────────────────────────────────
+        if (repeatedSet.has(student.id)) {
+          const section = findAvailableSection(currentGrade);
           await prisma.enrollment.create({
             data: {
               studentId: student.id,
               academicYearId: targetYearId,
-              grade: enrollment.grade,
+              grade: currentGrade,
+              status: 'Repeated',
+              ...(section ? { sectionId: section.id } : {})
+            }
+          });
+          if (section) section.currentCount++;
+          // grade on Student record stays the same
+          repeated++;
+          continue;
+        }
+
+        // ── Graduating student ────────────────────────────────────────────────
+        if (isTerminalGrade(currentGrade)) {
+          await prisma.enrollment.create({
+            data: {
+              studentId: student.id,
+              academicYearId: targetYearId,
+              grade: currentGrade,
               status: 'Graduated'
             }
           });
           graduated++;
-        } else {
-          await prisma.enrollment.create({
-            data: {
-              studentId: student.id,
-              academicYearId: targetYearId,
-              grade: nextGrade,
-              status: 'Promoted'
-            }
-          });
-          await prisma.student.update({
-            where: { id: student.id },
-            data: { grade: nextGrade }
-          });
-          promoted++;
+          continue;
         }
+
+        // ── Unknown / unmapped grade ──────────────────────────────────────────
+        const nextGrade = getNextGrade(currentGrade);
+        if (!nextGrade) {
+          errors.push({ studentId: student.studentId, error: `Unknown grade "${currentGrade}" — cannot determine next grade.` });
+          continue;
+        }
+
+        // ── Normal promotion ──────────────────────────────────────────────────
+        const section = findAvailableSection(nextGrade);
+        await prisma.enrollment.create({
+          data: {
+            studentId: student.id,
+            academicYearId: targetYearId,
+            grade: nextGrade,
+            status: 'Promoted',
+            ...(section ? { sectionId: section.id } : {})
+          }
+        });
+        if (section) section.currentCount++;
+        await prisma.student.update({
+          where: { id: student.id },
+          data: { grade: nextGrade }
+        });
+        promoted++;
+
       } catch (err) {
         errors.push({ studentId: student.studentId, error: err.message });
       }
@@ -474,18 +526,62 @@ const promoteStudentsBulk = async (req, res) => {
       req.user._id,
       'Bulk Promote Students',
       targetYearId,
-      `Bulk promotion from ${sourceYear.year} to ${targetYear.year}: ${promoted} promoted, ${graduated} graduated, ${skipped} skipped, ${errors.length} errors`
+      `Bulk promotion from ${sourceYear.year} to ${targetYear.year}: ${promoted} promoted, ${graduated} graduated, ${repeated} repeated, ${skipped} skipped, ${errors.length} errors`
     );
 
     res.json({
       message: 'Bulk promotion complete.',
       promoted,
       graduated,
+      repeated,
       skipped,
       errors,
       sourceYear: sourceYear.year,
       targetYear: targetYear.year
     });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// Get all students enrolled in a given academic year (for pre-promote review UI)
+const getEnrolledStudents = async (req, res) => {
+  try {
+    const { id: academicYearId } = req.params;
+
+    const year = await prisma.academicYear.findUnique({ where: { id: academicYearId } });
+    if (!year) return res.status(404).json({ message: 'Academic year not found.' });
+
+    const enrollments = await prisma.enrollment.findMany({
+      where: {
+        academicYearId,
+        status: { in: ['Enrolled', 'Active', 'Promoted', 'enrolled', 'active'] }
+      },
+      include: {
+        student: {
+          select: {
+            id: true,
+            studentId: true,
+            grade: true,
+            user: { select: { name: true } }
+          }
+        },
+        section: { select: { id: true, name: true } }
+      },
+      orderBy: [{ grade: 'asc' }, { student: { user: { name: 'asc' } } }]
+    });
+
+    const result = enrollments.map(e => ({
+      enrollmentId: e.id,
+      studentId: e.student.id,
+      studentCode: e.student.studentId,
+      name: e.student.user?.name || 'Unknown',
+      grade: e.grade,
+      section: e.section?.name || null,
+      status: e.status
+    }));
+
+    res.json(result);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -500,5 +596,6 @@ module.exports = {
   confirmHistoricalEdit,
   getActiveAcademicYear,
   archiveReportCards,
-  promoteStudentsBulk
+  promoteStudentsBulk,
+  getEnrolledStudents
 };

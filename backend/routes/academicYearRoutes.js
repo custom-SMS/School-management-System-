@@ -14,7 +14,8 @@ const {
   confirmHistoricalEdit,
   getActiveAcademicYear,
   archiveReportCards,
-  promoteStudentsBulk
+  promoteStudentsBulk,
+  getEnrolledStudents
 } = require('../controllers/academicYearController');
 
 const { verifyToken, checkPermission } = require('../middleware/authMiddleware');
@@ -191,6 +192,7 @@ router.get('/active', getActiveAcademicYear);
 router.post('/confirm-historical-edit', verifyToken, checkPermission('manage_academic_year'), confirmHistoricalEdit);
 
 // Year-end operations (SuperAdmin only)
+router.get('/:id/enrolled-students', verifyToken, checkPermission('manage_academic_year'), getEnrolledStudents);
 router.post('/:id/archive-report-cards', verifyToken, checkPermission('manage_academic_year'), archiveReportCards);
 router.post('/:id/promote-students', verifyToken, checkPermission('manage_academic_year'), promoteStudentsBulk);
 
