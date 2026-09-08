@@ -52,7 +52,7 @@ export default function AcademicYears() {
 
   const fetchYears = async () => {
     try {
-      const res = await axios.get('/academic-years');
+      const res = await axios.get('/academic-years?noCache=true');
       setYears(res.data);
     } catch {
       toast.error('Failed to load academic years');

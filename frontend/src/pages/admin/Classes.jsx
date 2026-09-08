@@ -48,7 +48,9 @@ export default function Classes() {
   const fetchClasses = async () => {
     setError(false);
     try {
-      const res = await axios.get('/classroom/classes');
+      // noCache=true bypasses the Redis globalCacheMiddleware so we always
+      // get fresh data instead of a stale empty-list cached response.
+      const res = await axios.get('/classroom/classes?noCache=true');
       setClasses(res.data || []);
     } catch (err) {
       console.error(err);

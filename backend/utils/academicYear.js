@@ -35,12 +35,21 @@ async function getActiveAcademicYear(options = {}) {
     if (activeBranchYear) return activeBranchYear;
   }
 
-  // 2. Any active academic year (global or any branch)
+  // 2. Any active GLOBAL academic year (branchId=null) — most stable and consistent.
+  // Use oldest-first so if duplicates exist the one classes were originally created
+  // under (the oldest) is always returned, avoiding academicYearId mismatches.
   const activeYear = await prisma.academicYear.findFirst({
-    where: { isActive: true },
-    orderBy: { createdAt: 'desc' }
+    where: { isActive: true, branchId: null },
+    orderBy: { createdAt: 'asc' }
   });
   if (activeYear) return activeYear;
+
+  // 2b. Fallback: any active year (including branch-specific), oldest first.
+  const anyActiveYear = await prisma.academicYear.findFirst({
+    where: { isActive: true },
+    orderBy: { createdAt: 'asc' }
+  });
+  if (anyActiveYear) return anyActiveYear;
 
   // 3. Any academic year matching branchId (even if isActive is false)
   if (branchId) {

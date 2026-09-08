@@ -1600,7 +1600,10 @@ const createClass = async (req, res) => {
 
 const getClasses = async (req, res) => {
   try {
-    const targetYear = await getSelectedYear(req);
+    // Pass branchId so getSelectedYear resolves the correct active year for
+    // this branch — consistent with how createClass resolves the year.
+    const branchId = req.branchFilter?.branchId || null;
+    const targetYear = await getSelectedYear(req, branchId);
     const targetYearId = targetYear?.id;
 
     // ── Lean mode ────────────────────────────────────────────────────────────
