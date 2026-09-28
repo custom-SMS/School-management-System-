@@ -59,10 +59,21 @@ const sendSms = async (phone, text) => {
       }
     );
 
-    if (response.data && response.data.status === 'success') {
+    const data = response.data;
+    console.log('[SMS Service] API raw response:', JSON.stringify(data));
+
+    // Accept any of the common success shapes smsethiopia.com may return
+    const isSuccess =
+      data?.status === 'success' ||       // { status: 'success' }
+      data?.success === true ||            // { success: true }
+      data?.code === 200 ||               // { code: 200 }
+      (typeof data?.status === 'number' && data.status === 200) || // { status: 200 }
+      response.status === 200 && !data?.error && !data?.message?.toLowerCase().includes('fail'); // fallback: HTTP 200, no error field
+
+    if (isSuccess) {
       return true;
     } else {
-      console.error('[SMS Service] Failed to send SMS:', response.data);
+      console.error('[SMS Service] Failed to send SMS:', data);
       return false;
     }
   } catch (error) {
