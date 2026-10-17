@@ -1,3 +1,4 @@
+require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const prisma = require('./prisma');
@@ -5,7 +6,6 @@ const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const swaggerUi = require('swagger-ui-express');
 const swaggerSpec = require('./config/swagger');
-require('dotenv').config();
 
 //const { globalCacheMiddleware } = require('./middleware/globalCacheMiddleware');
 const { apiLimiter } = require('./middleware/rateLimiter');

@@ -28,6 +28,37 @@ const formatValue = (value) => {
   return String(value);
 };
 
+// Transform or normalize image URL
+const toImageUrl = (url) => {
+  if (!url) return url;
+  return url;
+};
+
+// Parse the notes string (delimited by " • " or newlines) to extract structured fields
+const parseStudentNotes = (notes = '') => {
+  const str = String(notes || '');
+  const result = { studentPhotoUrl: '', otherNotes: [] };
+
+  const photoMatch = str.match(/(?:^|[•\n\r,])\s*student\s*photo\s*:\s*([^\s•\n\r,]+)/i);
+  if (photoMatch) {
+    result.studentPhotoUrl = photoMatch[1].trim();
+  }
+
+  const parts = str.split(/[•\n\r]+/).map((item) => item.trim()).filter(Boolean);
+  parts.forEach((item) => {
+    const colonIdx = item.indexOf(':');
+    if (colonIdx === -1) { result.otherNotes.push(item); return; }
+    const label = item.slice(0, colonIdx).trim().toLowerCase();
+    const value = item.slice(colonIdx + 1).trim();
+    if (/^student photo$/i.test(label)) {
+      if (!result.studentPhotoUrl) result.studentPhotoUrl = value;
+    } else {
+      result.otherNotes.push(item);
+    }
+  });
+  return result;
+};
+
 const DetailItem = ({ label, value, className = '' }) => (
   <div className={className}>
     <p className="text-xs font-bold uppercase tracking-wider text-slate-500">{label}</p>
@@ -168,6 +199,14 @@ export default function UserDetails() {
 
   const personalDetails = studentProfile?.personalDetails || {};
   const familyBackground = studentProfile?.familyBackground || {};
+  const parsedStudentNotes = parseStudentNotes(familyBackground.notes);
+  const studentPhotoUrl =
+    parsedStudentNotes.studentPhotoUrl ||
+    studentProfile?.studentPhotoUrl ||
+    studentProfile?.photoUrl ||
+    user.photoUrl ||
+    user.avatar ||
+    '';
 
   return (
     <Layout pageTitle="User Details">
@@ -216,8 +255,30 @@ export default function UserDetails() {
 
         <SectionCard title="Account Overview" description="Core account information visible to super admin.">
           <div className="flex flex-col gap-6 md:flex-row md:items-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#203e4f] text-lg font-black text-white shadow-xs">
-              {initials}
+            <div className="relative flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-[#203e4f] text-xl font-black text-white shadow-sm">
+              {studentPhotoUrl ? (
+                <>
+                  <img
+                    src={toImageUrl(studentPhotoUrl)}
+                    alt={user.name}
+                    className="h-full w-full object-cover"
+                    onError={(e) => {
+                      e.target.style.display = 'none';
+                      if (e.target.nextElementSibling) {
+                        e.target.nextElementSibling.style.display = 'flex';
+                      }
+                    }}
+                  />
+                  <div
+                    style={{ display: 'none' }}
+                    className="flex h-full w-full items-center justify-center bg-[#203e4f] text-xl font-black text-white"
+                  >
+                    {initials}
+                  </div>
+                </>
+              ) : (
+                <span>{initials}</span>
+              )}
             </div>
 
             <div className="grid flex-1 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -314,22 +375,52 @@ export default function UserDetails() {
               title="Student Profile"
               description="Student academic and personal profile information."
             >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                <DetailItem label="Student ID" value={studentProfile.studentId} />
-                <DetailItem label="Current Grade" value={studentProfile.grade} />
-                <DetailItem label="Enrollment Date" value={formatDateTime(studentProfile.enrollmentDate)} />
-                <DetailItem label="Phone Number" value={personalDetails.phone} />
-                <DetailItem label="Gender" value={personalDetails.gender} />
-                <DetailItem label="Date of Birth" value={personalDetails.dateOfBirth} />
-                <DetailItem label="Address" value={personalDetails.address} />
-                <DetailItem label="Admission Date" value={personalDetails.admissionDate} />
-                <DetailItem label="Previous School" value={personalDetails.previousSchool} />
-                <DetailItem label="Father Name" value={familyBackground.fatherName} />
-                <DetailItem label="Mother Name" value={familyBackground.motherName} />
-                <DetailItem label="Guardian Name" value={familyBackground.guardianName} />
-                <DetailItem label="Family Occupation" value={familyBackground.occupation} />
-                <DetailItem label="Additional Notes" value={familyBackground.notes} className="sm:col-span-2 lg:col-span-3" />
-              </div>
+              {(() => {
+                const parsedNotes = parseStudentNotes(familyBackground.notes);
+                const remainingNotes = parsedNotes.otherNotes.join(' • ');
+                return (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <DetailItem label="Student ID" value={studentProfile.studentId} />
+                    <DetailItem label="Current Grade" value={studentProfile.grade} />
+                    <DetailItem label="Enrollment Date" value={formatDateTime(studentProfile.enrollmentDate)} />
+                    <DetailItem label="Phone Number" value={personalDetails.phone} />
+                    <DetailItem label="Gender" value={personalDetails.gender} />
+                    <DetailItem label="Date of Birth" value={personalDetails.dateOfBirth} />
+                    <DetailItem label="Address" value={personalDetails.address} />
+                    <DetailItem label="Admission Date" value={personalDetails.admissionDate} />
+                    <DetailItem label="Previous School" value={personalDetails.previousSchool} />
+                    <DetailItem label="Father Name" value={familyBackground.fatherName} />
+                    <DetailItem label="Mother Name" value={familyBackground.motherName} />
+                    <DetailItem label="Guardian Name" value={familyBackground.guardianName} />
+                    <DetailItem label="Family Occupation" value={familyBackground.occupation} />
+                    {remainingNotes && (
+                      <DetailItem label="Additional Notes" value={remainingNotes} className="sm:col-span-2 lg:col-span-3" />
+                    )}
+                    {parsedNotes.studentPhotoUrl && (
+                      <div className="sm:col-span-2 lg:col-span-3">
+                        <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">Student Photo (4×4)</p>
+                        <div className="relative h-44 w-44 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 shadow-sm">
+                          <img
+                            src={toImageUrl(parsedNotes.studentPhotoUrl)}
+                            alt="Student"
+                            className="h-full w-full object-cover"
+                            onError={(e) => {
+                              e.target.style.display = 'none';
+                              e.target.nextSibling.style.display = 'flex';
+                            }}
+                          />
+                          <div
+                            style={{ display: 'none' }}
+                            className="flex h-full w-full items-center justify-center p-2 text-center text-xs text-slate-400"
+                          >
+                            Photo could not be loaded
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </SectionCard>
 
             <SectionCard

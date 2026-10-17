@@ -352,6 +352,7 @@ const getUserById = async (req, res) => {
       teacherProfile: user.teacherProfile
     });
   } catch (error) {
+    console.error('[getUserById] Error:', error);
     res.status(500).json({ message: error.message });
   }
 };
