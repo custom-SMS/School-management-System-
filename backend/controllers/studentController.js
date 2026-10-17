@@ -830,8 +830,11 @@ const getStudents = async (req, res) => {
       return res.status(200).json(responseStudents);
     }
 
-    const { page = 1, limit = 50, grade, search } = req.query;
-    const skip = (Number(page) - 1) * Number(limit);
+    const { page, limit, grade, search } = req.query;
+    const isPaginated = (page !== undefined && page !== null) || (limit !== undefined && limit !== null && limit !== 'all');
+    const parsedLimit = isPaginated ? Math.max(1, Number(limit) || 50) : undefined;
+    const parsedPage = isPaginated ? Math.max(1, Number(page) || 1) : 1;
+    const skip = isPaginated ? (parsedPage - 1) * parsedLimit : undefined;
 
     // Resolve the academic year this request is scoped to.
     // For SuperAdmin historical view this will be the selected past year;
@@ -882,8 +885,8 @@ const getStudents = async (req, res) => {
             take: 1
           }
         },
-        skip,
-        take: Number(limit),
+        ...(skip !== undefined ? { skip } : {}),
+        ...(parsedLimit !== undefined ? { take: parsedLimit } : {}),
         orderBy: { enrollmentDate: 'desc' }
       }),
       prisma.student.count({
@@ -915,10 +918,10 @@ const getStudents = async (req, res) => {
     res.status(200).json({
       students: responseStudents,
       pagination: {
-        page: Number(page),
-        limit: Number(limit),
+        page: parsedPage,
+        limit: parsedLimit || total,
         total,
-        totalPages: Math.ceil(total / Number(limit))
+        totalPages: parsedLimit ? Math.ceil(total / parsedLimit) : 1
       }
     });
   } catch (error) {

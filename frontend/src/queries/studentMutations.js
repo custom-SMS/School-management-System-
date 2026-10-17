@@ -11,8 +11,9 @@ export function useRegisterStudentMutation() {
       return res.data;
     },
     onSuccess: () => {
-      // Invalidate all student lists
+      // Invalidate all student lists and admin stats
       queryClient.invalidateQueries({ queryKey: ['students'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
     },
   });
 }
@@ -28,6 +29,7 @@ export function useUpdateStudentMutation() {
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['students'] });
       queryClient.invalidateQueries({ queryKey: ['student', variables.id] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
     },
   });
 }
@@ -42,6 +44,7 @@ export function useDeleteStudentMutation() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['students'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
     },
   });
 }
@@ -56,6 +59,7 @@ export function usePromoteStudentMutation() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['students'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
     },
   });
 }
@@ -70,6 +74,7 @@ export function useRepeatStudentMutation() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['students'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
     },
   });
 }
@@ -85,6 +90,8 @@ export function useSetStudentStatusMutation() {
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['students'] });
       queryClient.invalidateQueries({ queryKey: ['student', variables.id] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'stats'] });
     },
   });
 }
+

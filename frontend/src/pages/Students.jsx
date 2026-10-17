@@ -233,18 +233,18 @@ export default function Students() {
   );
 
   const summary = useMemo(() => {
-    const activeStudents = enrichedStudents.filter((s) => s.isActive);
-    const total = activeStudents.length;
-    const active = activeStudents.filter((s) => s._account === 'Active').length;
+    const backendTotal = studentsQuery.data?.pagination?.total;
+    const total = typeof backendTotal === 'number' ? backendTotal : enrichedStudents.length;
+    const active = enrichedStudents.filter((s) => s.isActive && s._account === 'Active').length;
     const now = new Date();
-    const newThisMonth = activeStudents.filter((s) => {
+    const newThisMonth = enrichedStudents.filter((s) => {
       if (!s.enrollmentDate) return false;
       const d = new Date(s.enrollmentDate);
       return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
     }).length;
-    const outstanding = activeStudents.filter((s) => s._financial.outstanding > 0).length;
+    const outstanding = enrichedStudents.filter((s) => (s._financial?.outstanding || 0) > 0).length;
     return { total, active, newThisMonth, outstanding };
-  }, [enrichedStudents]);
+  }, [studentsQuery.data, enrichedStudents]);
 
   const pageIds = pagedStudents.map((s) => s._id);
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
@@ -291,7 +291,7 @@ export default function Students() {
         next.delete(student._id);
         return next;
       });
-      await loadData();
+      await studentsQuery.refetch();
     } catch (error) {
       toast.error(error.response?.data?.message || `Failed to ${actionLabel} student.`);
     } finally {
@@ -341,7 +341,7 @@ export default function Students() {
       }
 
       setSelectedIds(new Set());
-      await loadData();
+      await studentsQuery.refetch();
     } finally {
       setUpdatingStatusId('');
     }
