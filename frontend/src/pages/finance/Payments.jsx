@@ -31,6 +31,9 @@ export default function Payments() {
   const [outstandingPage, setOutstandingPage] = useState(1);
   const [outstandingLimit, setOutstandingLimit] = useState(10);
 
+  const [totalOutstandingAmount, setTotalOutstandingAmount] = useState(0);
+  const [totalLedgerAmount, setTotalLedgerAmount] = useState(0);
+
   const fetchLedger = async (page = ledgerPage) => {
     setLoadingLedger(true);
     try {
@@ -44,11 +47,20 @@ export default function Payments() {
         },
       });
 
-      setPayments(res.data?.items || []);
+      const items = res.data?.items || [];
+      const totalCount = res.data?.pagination?.totalItems || 0;
+      setPayments(items);
       setPaymentsPagination(res.data?.pagination || { page: 1, totalPages: 1, totalItems: 0, limit: ledgerLimit });
+      const apiLedger = res.data?.totalLedgerAmount;
+      if (apiLedger !== undefined && apiLedger !== null && Number(apiLedger) > 0) {
+        setTotalLedgerAmount(Number(apiLedger));
+      } else {
+        setTotalLedgerAmount(items.reduce((s, p) => s + Number(p.amount || 0), 0));
+      }
     } catch {
       setPayments([]);
       setPaymentsPagination({ page: 1, totalPages: 1, totalItems: 0, limit: ledgerLimit });
+      setTotalLedgerAmount(0);
     } finally {
       setLoadingLedger(false);
     }
@@ -67,11 +79,24 @@ export default function Payments() {
         },
       });
 
-      setOutstanding(res.data?.items || []);
+      const items = res.data?.items || [];
+      const totalCount = res.data?.pagination?.totalItems || 0;
+      setOutstanding(items);
       setOutstandingPagination(res.data?.pagination || { page: 1, totalPages: 1, totalItems: 0, limit: outstandingLimit });
+
+      const apiAmount = res.data?.totalOutstandingAmount;
+      if (apiAmount !== undefined && apiAmount !== null && Number(apiAmount) > 0) {
+        setTotalOutstandingAmount(Number(apiAmount));
+      } else if (items.length > 0 && totalCount > 0) {
+        const avg = items.reduce((s, x) => s + Number(x.amount || 0), 0) / items.length;
+        setTotalOutstandingAmount(avg * totalCount);
+      } else {
+        setTotalOutstandingAmount(0);
+      }
     } catch {
       setOutstanding([]);
       setOutstandingPagination({ page: 1, totalPages: 1, totalItems: 0, limit: outstandingLimit });
+      setTotalOutstandingAmount(0);
     } finally {
       setLoadingOutstanding(false);
     }
@@ -182,12 +207,12 @@ export default function Payments() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Outstanding Invoices</p>
-          <p className="mt-2 text-4xl font-black text-slate-900">{outstanding.length}</p>
+          <p className="mt-2 text-4xl font-black text-slate-900">{outstandingPagination.totalItems}</p>
           <p className="mt-2 text-xs font-medium text-slate-400">Awaiting collection</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Total Outstanding</p>
-          <p className="mt-2 text-4xl font-black text-slate-900">ETB {etb(totalOutstanding)}</p>
+          <p className="mt-2 text-4xl font-black text-slate-900">ETB {etb(totalOutstandingAmount)}</p>
           <p className="mt-2 text-xs font-medium text-slate-400">Across all unpaid invoices</p>
         </div>
         <Link to="/finance/verification" className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition hover:border-slate-300 hover:shadow">
@@ -197,8 +222,8 @@ export default function Payments() {
         </Link>
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Ledger Value</p>
-          <p className="mt-2 text-4xl font-black text-slate-900">ETB {etb(totalLedgerValue)}</p>
-          <p className="mt-2 text-xs font-medium text-slate-400">All fetched payments</p>
+          <p className="mt-2 text-4xl font-black text-slate-900">ETB {etb(totalLedgerAmount)}</p>
+          <p className="mt-2 text-xs font-medium text-slate-400">All filtered payments</p>
         </div>
       </div>
 

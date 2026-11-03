@@ -73,6 +73,7 @@ export default function Fees() {
         month: genMonth,
         dueDate: genDueDate || undefined,
         description: `Monthly Tuition - ${genMonth}`,
+        branchId: user?.branchId || undefined,
       });
       const { created = 0, skippedExisting = 0, skippedNoFeeConfigured = 0 } = res.data || {};
       toast.success(`${created} invoice(s) generated for ${genMonth}.`);

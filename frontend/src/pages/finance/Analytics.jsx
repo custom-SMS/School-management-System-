@@ -17,6 +17,8 @@ export default function Analytics() {
   const [stats, setStats] = useState(null);
   const [filter, setFilter] = useState('all');
   const [sendingReminders, setSendingReminders] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   useEffect(() => {
     axios.get('/fees/structures').then((r) => setStructures(r.data || [])).catch(() => { });
@@ -26,6 +28,10 @@ export default function Analytics() {
   useEffect(() => {
     axios.get(`/fees/defaulters/${targetMonth}`).then((r) => setDefaulters(r.data || [])).catch(() => setDefaulters([]));
   }, [targetMonth]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [targetMonth, filter]);
 
   // Estimate arrears by matching each defaulter's grade to a fee structure.
   const feeForGrade = (grade) => {
@@ -38,6 +44,20 @@ export default function Analytics() {
     () => defaulters.reduce((sum, d) => sum + feeForGrade(d.grade), 0),
     [defaulters, structures],
   );
+
+  const filteredDefaulters = useMemo(() => {
+    if (filter === 'critical') {
+      return defaulters.filter((d) => feeForGrade(d.grade) >= 2000);
+    }
+    if (filter === 'moderate') {
+      return defaulters.filter((d) => feeForGrade(d.grade) < 2000);
+    }
+    return defaulters;
+  }, [defaulters, filter, structures]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredDefaulters.length / pageSize));
+  const startIndex = (currentPage - 1) * pageSize;
+  const paginatedDefaulters = filteredDefaulters.slice(startIndex, startIndex + pageSize);
 
   // Real collection rate = paid / (paid + outstanding) from the admin aggregate.
   const totalRevenue = stats?.totalRevenue ?? 0;
@@ -116,11 +136,23 @@ export default function Analytics() {
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900">Debt Oversight</h1>
           <p className="text-sm text-slate-500">Real-time monitoring of institutional arrears and collection efficiency.</p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Month:</span>
+            <select
+              value={targetMonth}
+              onChange={(e) => setTargetMonth(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-800 shadow-xs outline-none transition focus:border-slate-400"
+            >
+              {months.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+          </div>
           <button
             type="button"
             onClick={exportReport}
-            className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-600"
+            className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-50 transition"
           >
             <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10l3-3 1.4 1.4L12 16.8 7.6 11.4 9 10l3 3V3zM4 19h16v2H4z" /></svg>
             Export Report
@@ -129,7 +161,7 @@ export default function Analytics() {
             type="button"
             onClick={sendBulkReminders}
             disabled={sendingReminders}
-            className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+            className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-slate-800 disabled:opacity-50 transition"
           >
             <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="m3 3 18 9-18 9 4-9-4-9zm4 9H3" /></svg>
             {sendingReminders ? 'Sending...' : 'Bulk Reminders'}
@@ -262,7 +294,7 @@ export default function Analytics() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {defaulters.map((d) => (
+              {paginatedDefaulters.map((d) => (
                 <tr key={d._id || d.id} className="text-slate-700">
                   <td className="py-4 pr-4">
                     <div className="flex items-center gap-3">
@@ -282,13 +314,59 @@ export default function Analytics() {
                   <td className="py-4 pr-4 text-slate-500 hidden sm:table-cell">{d.user?.email || '—'}</td>
                 </tr>
               ))}
-              {defaulters.length === 0 && (
+              {filteredDefaulters.length === 0 && (
                 <tr><td colSpan="4" className="py-10 text-center font-semibold text-emerald-600">✅ No defaulters for {targetMonth}.</td></tr>
               )}
             </tbody>
           </table>
         </div>
-        <p className="mt-4 text-xs text-slate-400">Showing {defaulters.length} defaulter{defaulters.length === 1 ? '' : 's'}</p>
+
+        {/* Pagination controls */}
+        {filteredDefaulters.length > 0 && (
+          <div className="mt-5 flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-slate-100 pt-4 text-sm text-slate-600">
+            <div className="flex items-center gap-3">
+              <span className="text-xs sm:text-sm">
+                Showing <strong className="font-bold text-slate-900">{startIndex + 1}</strong> to{' '}
+                <strong className="font-bold text-slate-900">{Math.min(startIndex + pageSize, filteredDefaulters.length)}</strong> of{' '}
+                <strong className="font-bold text-slate-900">{filteredDefaulters.length}</strong> defaulters
+              </span>
+              <select
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none transition focus:border-slate-300"
+              >
+                <option value={10}>10 / page</option>
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 mr-1">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage <= 1}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={currentPage >= totalPages}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </CashierLayout>
   );

@@ -358,11 +358,15 @@ const generateMonthlyFees = async (req, res) => {
       where: { isActive: true }
     });
 
+    const targetBranchId = (branchId && branchId !== 'all')
+      ? branchId
+      : (req.branchFilter?.branchId && req.branchFilter.branchId !== '__none__' ? req.branchFilter.branchId : null);
+
     // Filter fee structures by branch if specified (include global fee structures as fallback)
     const feeStructureWhere = { academicYearId: activeYear?.id };
-    if (branchId && branchId !== 'all') {
+    if (targetBranchId) {
       feeStructureWhere.OR = [
-        { branchId },
+        { branchId: targetBranchId },
         { branchId: null }
       ];
     }
@@ -371,21 +375,23 @@ const generateMonthlyFees = async (req, res) => {
       where: feeStructureWhere
     });
 
-    // Build map prioritizing branch-specific fee structure over global fee structure
-    const feeByGrade = new Map();
-    // First set global fees
-    feeStructures.filter(fs => !fs.branchId).forEach(fs => {
-      feeByGrade.set(normalizeGradeKey(fs.grade), fs.tuitionFee);
-    });
-    // Override with branch-specific fees if present
-    feeStructures.filter(fs => fs.branchId === branchId).forEach(fs => {
-      feeByGrade.set(normalizeGradeKey(fs.grade), fs.tuitionFee);
+    // Build branch-aware fee map and global fallback fee map
+    const feeByBranchAndGrade = new Map();
+    const globalFeeByGrade = new Map();
+
+    feeStructures.forEach((fs) => {
+      const gradeKey = normalizeGradeKey(fs.grade);
+      if (fs.branchId) {
+        feeByBranchAndGrade.set(`${fs.branchId}_${gradeKey}`, fs.tuitionFee);
+      } else {
+        globalFeeByGrade.set(gradeKey, fs.tuitionFee);
+      }
     });
 
-    // Fetch students - filter by branch if branchId is specified
+    // Fetch students - filter by branch if targetBranchId is specified
     const studentWhere = { ...(req.branchFilter || {}) };
-    if (branchId && branchId !== 'all') {
-      studentWhere.branchId = branchId;
+    if (targetBranchId) {
+      studentWhere.branchId = targetBranchId;
     }
 
     const students = await prisma.student.findMany({
@@ -424,7 +430,16 @@ const generateMonthlyFees = async (req, res) => {
     for (const student of students) {
       if (alreadyInvoiced.has(student.id)) continue;
 
-      const amount = feeByGrade.get(normalizeGradeKey(student.grade));
+      const gradeKey = normalizeGradeKey(student.grade);
+      const effectiveBranch = student.branchId || targetBranchId;
+      let amount = effectiveBranch
+        ? feeByBranchAndGrade.get(`${effectiveBranch}_${gradeKey}`)
+        : undefined;
+
+      if (amount === undefined) {
+        amount = globalFeeByGrade.get(gradeKey);
+      }
+
       if (amount === undefined) {
         skippedNoFee += 1;
         continue;
@@ -746,7 +761,7 @@ const getOutstandingFees = async (req, res) => {
       ];
     }
 
-    const [totalItems, fees] = await Promise.all([
+    const [totalItems, fees, totalAgg] = await Promise.all([
       prisma.fee.count({ where }),
       prisma.fee.findMany({
         where,
@@ -764,10 +779,15 @@ const getOutstandingFees = async (req, res) => {
         skip,
         take,
       }),
+      prisma.fee.aggregate({
+        where,
+        _sum: { amount: true },
+      }),
     ]);
 
     res.status(200).json({
       items: fees,
+      totalOutstandingAmount: Number(totalAgg._sum?.amount || 0),
       pagination: {
         page: currentPage,
         limit: take,
@@ -904,7 +924,7 @@ const getCashierPayments = async (req, res) => {
       ];
     }
 
-    const [totalItems, payments] = await Promise.all([
+    const [totalItems, payments, totalAgg] = await Promise.all([
       prisma.payment.count({ where }),
       prisma.payment.findMany({
         where,
@@ -931,10 +951,15 @@ const getCashierPayments = async (req, res) => {
         skip,
         take,
       }),
+      prisma.payment.aggregate({
+        where,
+        _sum: { amount: true },
+      }),
     ]);
 
     res.status(200).json({
       items: payments,
+      totalLedgerAmount: Number(totalAgg._sum?.amount || 0),
       pagination: {
         page: currentPage,
         limit: take,

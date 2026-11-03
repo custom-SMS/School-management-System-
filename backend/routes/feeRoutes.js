@@ -239,7 +239,7 @@ router.post('/reminders', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashie
  *       200:
  *         description: List of outstanding invoices
  */
-router.get('/outstanding', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, setCacheResource('fees'), globalCacheMiddleware, getOutstandingFees);
+router.get('/outstanding', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, getOutstandingFees);
 
 /**
  * @swagger
@@ -260,7 +260,7 @@ router.get('/outstanding', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashi
  *       200:
  *         description: Fee marked as paid
  */
-router.get('/payments', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, setCacheResource('fees'), globalCacheMiddleware, getCashierPayments);
+router.get('/payments', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, getCashierPayments);
 
 router.patch('/:feeId/pay', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), markFeePaidInCash);
 
