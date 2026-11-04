@@ -57,6 +57,7 @@ import AcademicOversight from "./pages/admin/AcademicOversight";
 
 // Finance (Cashier)
 import FinanceDashboard from "./pages/finance/FinanceDashboard";
+import FinanceCollectCash from "./pages/finance/CollectCash";
 import FinancePayments from "./pages/finance/Payments";
 import FinanceVerification from "./pages/finance/Verification";
 import FinanceAnalytics from "./pages/finance/Analytics";
@@ -494,6 +495,14 @@ function App() {
                 element={
                   <ProtectedRoute allowedRoles={["Cashier", "SuperAdmin"]}>
                     <FinanceDashboard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/finance/collect-cash"
+                element={
+                  <ProtectedRoute allowedRoles={["Cashier", "SuperAdmin"]} requiredPermission="verify_payments">
+                    <FinanceCollectCash />
                   </ProtectedRoute>
                 }
               />

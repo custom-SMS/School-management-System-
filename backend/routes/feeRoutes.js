@@ -18,6 +18,7 @@ const {
   getOutstandingFees,
   getCashierPayments,
   markFeePaidInCash,
+  voidPayment,
   getPendingPayments,
   verifyPayment,
   getReceipt,
@@ -263,6 +264,8 @@ router.get('/outstanding', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashi
 router.get('/payments', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, getCashierPayments);
 
 router.patch('/:feeId/pay', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), markFeePaidInCash);
+
+router.post('/payments/:paymentId/void', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), voidPayment);
 
 // Student/Parent fee portal
 

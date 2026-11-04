@@ -50,6 +50,11 @@ const MenuIcon = () => (
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" />
   </svg>
 );
+const LedgerIcon = () => (
+  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+  </svg>
+);
 const CloseIcon = () => (
   <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
@@ -58,7 +63,8 @@ const CloseIcon = () => (
 
 const navItems = [
   { to: '/finance/dashboard', label: 'Dashboard', icon: <DashboardIcon /> },
-  { to: '/finance/payments', label: 'Payments', icon: <PaymentsIcon />, permission: 'verify_payments' },
+  { to: '/finance/collect-cash', label: 'Collect Cash', icon: <PaymentsIcon />, permission: 'verify_payments' },
+  { to: '/finance/payments', label: 'Payments Ledger', icon: <LedgerIcon />, permission: 'verify_payments' },
   { to: '/finance/verification', label: 'Verification', icon: <VerificationIcon />, permission: 'verify_payments' },
   { to: '/finance/analytics', label: 'Analytics', icon: <AnalyticsIcon /> },
   { to: '/finance/fees', label: 'Fees', icon: <FeesIcon />, permission: 'manage_fees' },

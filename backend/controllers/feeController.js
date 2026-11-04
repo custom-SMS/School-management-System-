@@ -866,6 +866,67 @@ const markFeePaidInCash = async (req, res) => {
   }
 };
 
+// @desc    Void an accidental or mistaken fee payment and restore invoice to unpaid
+// @route   POST /api/fees/payments/:paymentId/void
+// @access  Private (Admin/SuperAdmin/Cashier)
+const voidPayment = async (req, res) => {
+  try {
+    const { paymentId } = req.params;
+    const { reason } = req.body || {};
+
+    const payment = await prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: {
+        fee: {
+          include: {
+            student: {
+              include: { user: { select: { name: true } } },
+            },
+          },
+        },
+        receipt: true,
+      },
+    });
+
+    if (!payment) {
+      return res.status(404).json({ message: 'Payment record not found.' });
+    }
+
+    const targetBranchId = req.branchFilter?.branchId;
+    if (targetBranchId && targetBranchId !== '__none__') {
+      if (payment.fee?.student?.branchId !== targetBranchId) {
+        return res.status(403).json({ message: 'Access denied. This payment belongs to a different branch.' });
+      }
+    }
+
+    const receiptNo = payment.receipt?.receiptNumber || 'N/A';
+    const studentName = payment.fee?.student?.user?.name || 'Student';
+
+    await prisma.$transaction(async (tx) => {
+      if (payment.receipt) {
+        await tx.receipt.deleteMany({ where: { paymentId: payment.id } });
+      }
+      await tx.payment.delete({ where: { id: payment.id } });
+      await tx.fee.update({
+        where: { id: payment.feeId },
+        data: { paid: false, paymentDate: null },
+      });
+    });
+
+    const { logActivity } = require('../middleware/auditLogger');
+    await logActivity(
+      req.user._id,
+      'Void Payment',
+      payment.feeId,
+      `Voided payment ${payment.transactionReference} (Receipt: ${receiptNo}) of ETB ${payment.amount} for ${studentName}. Reason: ${reason || 'Accidental/Mistaken entry'}`
+    );
+
+    res.status(200).json({ message: 'Payment voided successfully. Invoice restored to unpaid.' });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 const getPendingPayments = async (req, res) => {
   try {
     const payments = await prisma.payment.findMany({
@@ -1179,6 +1240,7 @@ module.exports = {
   submitBankPayment,
   getOutstandingFees,
   markFeePaidInCash,
+  voidPayment,
   getPendingPayments,
   getCashierPayments,
   verifyPayment,

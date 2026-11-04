@@ -205,8 +205,8 @@ export default function FinanceDashboard() {
                 <h2 className="text-lg font-extrabold text-[#203e4f]">Recent Receipts Queue</h2>
                 <p className="text-xs font-semibold text-[#6a8b9c]">Latest submitted payment receipts</p>
               </div>
-              <Link to="/finance/payments" className="rounded-full bg-[#203e4f] px-5 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#2b5268] shadow-sm">
-                + Issue Receipt
+              <Link to="/finance/collect-cash" className="rounded-full bg-[#203e4f] px-5 py-2.5 text-xs font-extrabold text-white transition hover:bg-[#2b5268] shadow-sm">
+                + Collect Cash
               </Link>
             </div>
             <div className="overflow-x-auto">
