@@ -894,8 +894,10 @@ const getPendingPayments = async (req, res) => {
 
 const getCashierPayments = async (req, res) => {
   try {
-    const { status, month, q, limit = 50 } = req.query;
+    const { status, month, q, page = 1, limit = 50 } = req.query;
+    const currentPage = Math.max(Number(page) || 1, 1);
     const take = Math.min(Math.max(Number(limit) || 50, 1), 100);
+    const skip = (currentPage - 1) * take;
 
     const where = {};
 
