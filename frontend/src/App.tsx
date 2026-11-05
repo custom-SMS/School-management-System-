@@ -14,6 +14,7 @@ import PWAInstallPrompt from "./components/PWAInstallPrompt";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import RegistrationGuard from "./components/RegistrationGuard";
+import BiyyafWebsite from "./pages/public/BiyyafWebsite";
 
 // Super Admin
 import SuperAdminDashboard from "./pages/superadmin/SuperAdminDashboard";
@@ -115,7 +116,7 @@ function App() {
             />
             <Routes>
               <Route path="/login" element={<Login />} />
-              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/" element={<BiyyafWebsite />} />
               <Route
                 path="/parent-portal"
                 element={<Navigate to="/parent/dashboard" replace />}
