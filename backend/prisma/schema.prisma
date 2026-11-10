@@ -2,6 +2,7 @@ datasource db {
   provider  = "postgresql"
   url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
+  schemas   = ["public", "website_cms"]
 }
 
 generator client {
@@ -17,6 +18,8 @@ enum Role {
   Teacher
   Student
   Parent
+
+  @@schema("public")
 }
 
 enum ScopeType {
@@ -24,17 +27,23 @@ enum ScopeType {
   BranchAdmin  // manages one branch (all levels within it)
   LevelAdmin   // manages one level within one branch
   Cashier      // financial access scoped to a branch
+
+  @@schema("public")
 }
 
 enum AssignmentType {
   SubjectTeacher
   HomeRoomTeacher
+
+  @@schema("public")
 }
 
 enum CourseworkStatus {
   Draft
   Published
   Closed
+
+  @@schema("public")
 }
 
 enum MaterialType {
@@ -44,12 +53,16 @@ enum MaterialType {
   ReferenceBook
   PastExam
   Other
+
+  @@schema("public")
 }
 
 enum SubmissionStatus {
   Submitted
   Late
   Graded
+
+  @@schema("public")
 }
 
 // ─── School ───────────────────────────────────────────────────────────────────
@@ -66,6 +79,8 @@ model School {
 
   branches   Branch[]
   userScopes UserScope[]
+
+  @@schema("public")
 }
 
 // ─── Branch ───────────────────────────────────────────────────────────────────
@@ -94,6 +109,8 @@ model Branch {
   studyMaterials    StudyMaterial[]   @relation("BranchMaterials")
 
   @@unique([schoolId, code])
+
+  @@schema("public")
 }
 
 // ─── EducationalLevel ─────────────────────────────────────────────────────────
@@ -114,6 +131,8 @@ model EducationalLevel {
   gradingStructures GradingStructure[]
 
   @@unique([branchId, name])
+
+  @@schema("public")
 }
 
 // ─── UserScope ────────────────────────────────────────────────────────────────
@@ -133,6 +152,8 @@ model UserScope {
   createdAt DateTime          @default(now())
 
   @@unique([userId, branchId, levelId])
+
+  @@schema("public")
 }
 
 // ─── User ─────────────────────────────────────────────────────────────────────
@@ -163,6 +184,14 @@ model User {
   unlockRequestsApproved  AttendanceUnlockRequest[] @relation("UnlockApprover")
   promotedReportCards     ReportCard[]              @relation("PromotedBy")
   reportCardHistories     ReportCardHistory[]
+  websiteDocumentsCreated WebsiteDocument[]         @relation("WebsiteDocumentCreatedBy")
+  websiteDocumentsUpdated WebsiteDocument[]         @relation("WebsiteDocumentUpdatedBy")
+  websiteDraftsUpdated    WebsiteDraftWorkspace[]   @relation("WebsiteDraftUpdatedBy")
+  websiteVersionsPublished WebsiteVersion[]         @relation("WebsiteVersionPublishedBy")
+  websiteAssetsUploaded   WebsiteAsset[]             @relation("WebsiteAssetUploadedBy")
+  websiteAuditLogs         WebsiteAuditLog[]          @relation("WebsiteAuditActor")
+
+  @@schema("public")
 }
 
 // ─── RolePermission ───────────────────────────────────────────────────────────
@@ -174,6 +203,8 @@ model RolePermission {
   createdAt  DateTime @default(now())
 
   @@unique([role, permission])
+
+  @@schema("public")
 }
 
 // ─── AcademicYear ─────────────────────────────────────────────────────────────
@@ -203,6 +234,8 @@ model AcademicYear {
   feeStructures     FeeStructure[]
 
   @@unique([year, branchId])
+
+  @@schema("public")
 }
 
 // ─── Semester ─────────────────────────────────────────────────────────────────
@@ -226,6 +259,8 @@ model Semester {
 
   @@unique([academicYearId, name])
   @@unique([academicYearId, order])
+
+  @@schema("public")
 }
 
 // ─── Student ──────────────────────────────────────────────────────────────────
@@ -259,6 +294,8 @@ model Student {
   @@index([userId])
   @@index([branchId])
   @@index([grade])
+
+  @@schema("public")
 }
 
 // ─── Parent ───────────────────────────────────────────────────────────────────
@@ -276,6 +313,8 @@ model Parent {
   createdAt    DateTime @default(now())
 
   children Student[] @relation("StudentGuardians")
+
+  @@schema("public")
 }
 
 // ─── Enrollment ───────────────────────────────────────────────────────────────
@@ -294,6 +333,8 @@ model Enrollment {
   createdAt      DateTime     @default(now())
 
   @@unique([studentId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── Subject ──────────────────────────────────────────────────────────────────
@@ -313,6 +354,8 @@ model Subject {
   classSubjects      ClassSubject[]
 
   @@unique([name, branchId])
+
+  @@schema("public")
 }
 
 // ─── Teacher ──────────────────────────────────────────────────────────────────
@@ -339,6 +382,8 @@ model Teacher {
 
   @@index([userId])
   @@index([branchId])
+
+  @@schema("public")
 }
 
 // ─── Section ──────────────────────────────────────────────────────────────────
@@ -361,6 +406,8 @@ model Section {
   @@unique([classId, name, academicYearId])
   @@index([academicYearId])
   @@index([classId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── Class ────────────────────────────────────────────────────────────────────
@@ -397,6 +444,8 @@ model Class {
   @@index([academicYearId])
   @@index([branchId, academicYearId])
   @@index([teacherId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── ClassSubject ─────────────────────────────────────────────────────────────
@@ -413,6 +462,8 @@ model ClassSubject {
   createdAt DateTime @default(now())
 
   @@unique([classId, subjectId])
+
+  @@schema("public")
 }
 
 // ─── Attendance ───────────────────────────────────────────────────────────────
@@ -432,6 +483,8 @@ model Attendance {
 
   records        AttendanceRecord[]
   unlockRequests AttendanceUnlockRequest[]
+
+  @@schema("public")
 }
 
 model AttendanceRecord {
@@ -444,6 +497,8 @@ model AttendanceRecord {
 
   @@index([studentId])
   @@index([attendanceId])
+
+  @@schema("public")
 }
 
 // ─── TeacherAssignment ────────────────────────────────────────────────────────
@@ -471,6 +526,8 @@ model TeacherAssignment {
   @@index([teacherId, assignmentType])
   @@index([teacherId, academicYearId])
   @@index([classId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── GradingStructure ─────────────────────────────────────────────────────────
@@ -496,6 +553,8 @@ model GradingStructure {
   @@unique([branchId, levelId, name, academicYearId])
   @@index([academicYearId])
   @@index([branchId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── Timetable ────────────────────────────────────────────────────────────────
@@ -519,6 +578,8 @@ model Timetable {
   classroomId    String?
   classroom      Classroom?   @relation(fields: [classroomId], references: [id], onDelete: SetNull)
   createdAt      DateTime     @default(now())
+
+  @@schema("public")
 }
 
 // ─── Payment ──────────────────────────────────────────────────────────────────
@@ -537,6 +598,8 @@ model Payment {
   paymentDate          DateTime  @default(now())
   verificationDate     DateTime?
   receipt              Receipt?
+
+  @@schema("public")
 }
 
 model Receipt {
@@ -547,6 +610,8 @@ model Receipt {
   issuedById    String
   issuedBy      User     @relation("IssuedReceipts", fields: [issuedById], references: [id])
   createdAt     DateTime @default(now())
+
+  @@schema("public")
 }
 
 // ─── Fee ──────────────────────────────────────────────────────────────────────
@@ -572,6 +637,8 @@ model Fee {
   @@index([studentId])
   @@index([academicYearId])
   @@index([studentId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── FeeStructure ─────────────────────────────────────────────────────────────
@@ -598,6 +665,8 @@ model FeeStructure {
   @@unique([branchId, name, academicYearId])
   @@index([academicYearId])
   @@index([branchId, academicYearId])
+
+  @@schema("public")
 }
 
 // ─── Grade ────────────────────────────────────────────────────────────────────
@@ -641,6 +710,8 @@ model Grade {
   @@index([semesterId])
   @@index([studentId, semesterId])
   @@index([classId, semesterId])
+
+  @@schema("public")
 }
 
 // ─── Notification ─────────────────────────────────────────────────────────────
@@ -654,6 +725,8 @@ model Notification {
   type      String
   read      Boolean  @default(false)
   createdAt DateTime @default(now())
+
+  @@schema("public")
 }
 
 // ─── AuditLog ─────────────────────────────────────────────────────────────────
@@ -668,6 +741,8 @@ model AuditLog {
   branchId       String?  // which branch this action occurred in
   metadata       Json?    // diff details: { oldGrade, newGrade, reason, etc. }
   timestamp      DateTime @default(now())
+
+  @@schema("public")
 }
 
 // ─── ReportCard ───────────────────────────────────────────────────────────────
@@ -713,6 +788,8 @@ model ReportCard {
 
   // Two report cards per year: one per semester
   @@unique([studentId, academicYearId, semesterId])
+
+  @@schema("public")
 }
 
 model ReportCardHistory {
@@ -730,6 +807,8 @@ model ReportCardHistory {
   modifiedBy      User       @relation(fields: [modifiedById], references: [id])
   reason          String
   createdAt       DateTime   @default(now())
+
+  @@schema("public")
 }
 
 // ─── Misc ─────────────────────────────────────────────────────────────────────
@@ -737,17 +816,23 @@ model ReportCardHistory {
 model GradeFee {  id     String @id @default(uuid())
   grade  String @unique
   amount Float
+
+  @@schema("public")
 }
 
 model Counter {
   id  String @id
   seq Int    @default(0)
+
+  @@schema("public")
 }
 
 model SystemSetting {
   key       String   @id
   value     Json
   updatedAt DateTime @updatedAt
+
+  @@schema("public")
 }
 
 model Classroom {
@@ -759,6 +844,8 @@ model Classroom {
   status     String      @default("Active")
   createdAt  DateTime    @default(now())
   timetables Timetable[]
+
+  @@schema("public")
 }
 
 model AttendanceUnlockRequest {
@@ -774,6 +861,8 @@ model AttendanceUnlockRequest {
   rejectionReason String?
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
+
+  @@schema("public")
 }
 
 // ─── Coursework ───────────────────────────────────────────────────────────────
@@ -806,6 +895,8 @@ model Coursework {
   @@index([teacherId])
   @@index([branchId])
   @@index([grade])
+
+  @@schema("public")
 }
 
 // ─── StudyMaterial ────────────────────────────────────────────────────────────
@@ -836,6 +927,8 @@ model StudyMaterial {
   @@index([teacherId])
   @@index([branchId])
   @@index([grade])
+
+  @@schema("public")
 }
 
 // ─── CourseSubmission ─────────────────────────────────────────────────────────
@@ -862,6 +955,161 @@ model CourseSubmission {
   @@unique([courseworkId, studentId])
   @@index([courseworkId])
   @@index([studentId])
+
+  @@schema("public")
 }
 
+// ─── Biyyaf Landing Page CMS ─────────────────────────────────────────────────
 
+model WebsiteDocument {
+  id                       String                 @id @default(uuid())
+  slug                     String                 @unique
+  currentPublishedVersionId String?                @unique
+  publishedVersionNumber   Int                    @default(0)
+  createdById              String?
+  createdBy                User?                  @relation("WebsiteDocumentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById              String?
+  updatedBy                User?                  @relation("WebsiteDocumentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt                DateTime               @default(now())
+  updatedAt                DateTime               @updatedAt
+
+  draftWorkspace         WebsiteDraftWorkspace?
+  versions               WebsiteVersion[]         @relation("WebsiteDocumentVersions")
+  currentPublishedVersion WebsiteVersion?         @relation("WebsiteCurrentPublishedVersion", fields: [currentPublishedVersionId], references: [id], onDelete: Restrict)
+  auditLogs              WebsiteAuditLog[]
+  publishOutbox          WebsitePublishOutbox[]
+
+  @@schema("website_cms")
+}
+
+model WebsiteDraftWorkspace {
+  id           String   @id @default(uuid())
+  documentId   String   @unique
+  document     WebsiteDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  content      Json
+  draftRevision Int     @default(0)
+  updatedById  String?
+  updatedBy    User?    @relation("WebsiteDraftUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  imageReferences WebsiteContentImageReference[]
+
+  @@index([updatedAt])
+
+  @@schema("website_cms")
+}
+
+model WebsiteVersion {
+  id            String   @id @default(uuid())
+  documentId    String
+  document      WebsiteDocument @relation("WebsiteDocumentVersions", fields: [documentId], references: [id], onDelete: Restrict)
+  versionNumber Int
+  content       Json
+  publishedById String?
+  publishedBy   User?    @relation("WebsiteVersionPublishedBy", fields: [publishedById], references: [id], onDelete: SetNull)
+  publishedAt   DateTime @default(now())
+
+  currentForDocument WebsiteDocument? @relation("WebsiteCurrentPublishedVersion")
+  imageReferences    WebsiteContentImageReference[]
+  auditLogs          WebsiteAuditLog[]
+  publishOutbox      WebsitePublishOutbox[]
+
+  @@unique([documentId, versionNumber])
+  @@index([documentId, publishedAt])
+
+  @@schema("website_cms")
+}
+
+model WebsiteAsset {
+  id               String   @id @default(uuid())
+  storageProvider  String
+  storageKey       String
+  secureUrl        String
+  originalFilename String?
+  defaultAltText   String
+  mimeType         String
+  format           String
+  width            Int
+  height           Int
+  fileSizeBytes    Int
+  status           String   @default("active")
+  softDeletedAt    DateTime?
+  uploadedById     String?
+  uploadedBy       User?    @relation("WebsiteAssetUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  contentReferences WebsiteContentImageReference[]
+
+  @@unique([storageProvider, storageKey])
+  @@index([status, createdAt])
+
+  @@schema("website_cms")
+}
+
+model WebsiteContentImageReference {
+  id               String   @id @default(uuid())
+  assetId          String
+  asset            WebsiteAsset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  draftWorkspaceId String?
+  draftWorkspace   WebsiteDraftWorkspace? @relation(fields: [draftWorkspaceId], references: [id], onDelete: Restrict)
+  versionId        String?
+  version          WebsiteVersion? @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  sectionId        String
+  fieldPath        String
+  sortOrder        Int      @default(0)
+  isEnabled        Boolean  @default(true)
+  altText          String
+  createdAt        DateTime @default(now())
+
+  @@unique([draftWorkspaceId, sectionId, fieldPath, sortOrder])
+  @@unique([versionId, sectionId, fieldPath, sortOrder])
+  @@index([assetId])
+  @@index([draftWorkspaceId])
+  @@index([versionId])
+
+  @@schema("website_cms")
+}
+
+model WebsiteAuditLog {
+  id         String   @id @default(uuid())
+  documentId String
+  document   WebsiteDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  versionId  String?
+  version    WebsiteVersion? @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  actorId    String?
+  actor      User?    @relation("WebsiteAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  outcome    String
+  summary    String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([documentId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+
+  @@schema("website_cms")
+}
+
+model WebsitePublishOutbox {
+  id          String   @id @default(uuid())
+  documentId  String
+  document    WebsiteDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  versionId   String
+  version     WebsiteVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  eventType   String
+  status      String   @default("pending")
+  attempts    Int      @default(0)
+  availableAt DateTime @default(now())
+  processedAt DateTime?
+  lastError   String?
+  createdAt   DateTime @default(now())
+
+  @@unique([versionId, eventType])
+  @@index([status, availableAt])
+  @@index([documentId, createdAt])
+
+  @@schema("website_cms")
+}

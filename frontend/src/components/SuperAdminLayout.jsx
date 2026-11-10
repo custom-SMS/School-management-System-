@@ -121,6 +121,7 @@ const navItems = [
   { to: '/admin/academic-oversight', label: 'Academic Oversight', icon: <ActivityIcon /> },
   { to: '/super-admin/analytics', label: 'System Analytics', icon: <ActivityIcon /> },
   { to: '/super-admin/notifications', label: 'Notifications', icon: <BellIcon /> },
+  { to: '/super-admin/website', label: 'Manage Landing Page', icon: <SystemIcon /> },
   { to: '/super-admin/registration', label: 'Student Registration', icon: <UsersIcon /> },
   { to: '/super-admin/audit-logs', label: 'Audit Logs', icon: <ActivityIcon /> },
   { to: '/super-admin/settings', label: 'System Settings', icon: <SettingsIcon /> },

@@ -1,20 +1,37 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import type { PublicWebsiteContent, PublishedWebsiteImage } from "./publicWebsiteContent";
+import { websiteImageError, websiteImageSource, websiteText } from "./publicWebsiteContent";
 import WebsiteIcon from "./WebsiteIcon";
 import { websiteImages } from "./websiteImages";
 
 const navigation = [
-  { label: "Home", href: "#home" },
-  { label: "About", href: "#about" },
-  { label: "Academics", href: "#academic-programs" },
-  { label: "Student Life", href: "#student-life" },
-  { label: "Community", href: "#community" },
-  { label: "Contact", href: "#directory" },
+  { id: "home", label: "Home", href: "#home" },
+  { id: "about", label: "About", href: "#about" },
+  { id: "academics", label: "Academics", href: "#academic-programs" },
+  { id: "studentLife", label: "Student Life", href: "#student-life" },
+  { id: "community", label: "Community", href: "#community" },
+  { id: "contact", label: "Contact", href: "#directory" },
 ];
 
-export default function WebsiteHeader() {
+interface WebsiteHeaderProps {
+  content?: PublicWebsiteContent | null;
+  images?: PublishedWebsiteImage[];
+}
+
+export default function WebsiteHeader({ content, images }: WebsiteHeaderProps) {
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const header = content?.header;
+  const logoFallbackAlt = "Biyyaf Secondary School Logo";
+  const logoSrc = websiteImageSource(header?.logo, images, websiteImages.logo);
+  const navItems = navigation.map((item) => ({
+    ...item,
+    label: websiteText(
+      header?.navigation?.find((entry) => entry.id === item.id)?.label,
+      item.label,
+    ),
+  }));
 
   useEffect(() => {
     const updateScrollState = () => setIsScrolled(window.scrollY > 24);
@@ -32,32 +49,35 @@ export default function WebsiteHeader() {
     >
       <div className="biyyaf-header__inner">
         <a
-          aria-label="Biyyaf Secondary School home"
+          aria-label={`${websiteText(header?.schoolName, "Biyyaf Secondary School")} home`}
           className="biyyaf-brand"
           href="#home"
           onClick={closeMenu}
         >
           <span className="biyyaf-brand__logo-wrap">
             <img
-              alt="Biyyaf Secondary School Logo"
+              alt={websiteText(header?.logo?.altText, logoFallbackAlt)}
               className="biyyaf-brand__logo"
-              src={websiteImages.logo}
+              onError={(event) => websiteImageError(event, websiteImages.logo)}
+              src={logoSrc}
             />
           </span>
           <span className="biyyaf-brand__copy">
-            <span className="biyyaf-brand__name">Biyyaf Secondary School</span>
+            <span className="biyyaf-brand__name">
+              {websiteText(header?.schoolName, "Biyyaf Secondary School")}
+            </span>
             <span className="biyyaf-brand__location">
-              <span>Bale Robe, Oromia</span>
+              <span>{websiteText(header?.location, "Bale Robe, Oromia")}</span>
               <span aria-hidden="true" className="biyyaf-brand__separator" />
               <span className="biyyaf-brand__motto">
-                Est. Academic Excellence
+                {websiteText(header?.tagline, "Est. Academic Excellence")}
               </span>
             </span>
           </span>
         </a>
 
         <nav aria-label="Main navigation" className="biyyaf-nav">
-          {navigation.map((item, index) => (
+          {navItems.map((item, index) => (
             <a
               className={`biyyaf-nav__link${index === 0 ? " is-active" : ""}`}
               href={item.href}
@@ -90,7 +110,7 @@ export default function WebsiteHeader() {
           aria-label="Mobile navigation"
           className="biyyaf-mobile-nav"
         >
-          {navigation.map((item) => (
+          {navItems.map((item) => (
             <a
               className="biyyaf-mobile-nav__link"
               href={item.href}

@@ -32,6 +32,7 @@ import Permissions from "./pages/Permissions";
 import AuditLogs from "./pages/AuditLogs";
 import SystemAnalytics from "./pages/superadmin/SystemAnalytics";
 import SystemNotifications from "./pages/superadmin/SystemNotifications";
+import WebsiteCms from "./pages/superadmin/WebsiteCms";
 
 // Admin
 import AdminDashboard from "./pages/admin/AdminDashboard";
@@ -224,6 +225,14 @@ function App() {
                 element={
                   <ProtectedRoute allowedRoles={["SuperAdmin"]}>
                     <SystemNotifications />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/super-admin/website"
+                element={
+                  <ProtectedRoute allowedRoles={["SuperAdmin"]}>
+                    <WebsiteCms />
                   </ProtectedRoute>
                 }
               />

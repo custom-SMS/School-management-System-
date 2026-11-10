@@ -9,11 +9,7 @@
     "test": "jest --forceExit --detectOpenHandles",
     "test:unit": "jest tests/gradeOrder.test.js",
     "generate": "prisma generate",
-    "postinstall": "prisma generate",
-    "seed:uat": "node seeds/uat/index.js",
-    "reset:uat": "node scripts/reset-uat.js",
-    "reset:uat:backup": "node scripts/reset-uat.js --backup",
-    "reset:uat:no-backup": "node scripts/reset-uat.js --no-backup"
+    "postinstall": "prisma generate"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",
