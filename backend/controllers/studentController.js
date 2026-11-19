@@ -799,9 +799,18 @@ const getStudents = async (req, res) => {
           : {},
         include: {
           user: { select: { id: true, name: true, email: true, isActive: true } },
+          classes: { select: { id: true, name: true, stream: true } },
           enrollments: {
             where: yearId ? { academicYearId: yearId } : {},
-            include: { section: { select: { id: true, name: true } } },
+            include: {
+              section: {
+                select: {
+                  id: true,
+                  name: true,
+                  class: { select: { id: true, name: true, stream: true } }
+                }
+              }
+            },
             take: 1
           }
         }
@@ -821,6 +830,7 @@ const getStudents = async (req, res) => {
           _id: student.id,
           // Show the grade the student was in for the selected year
           grade: yearEnrollment?.grade || student.grade,
+          stream: yearEnrollment?.stream || yearEnrollment?.section?.class?.stream || student.classes?.[0]?.stream || student.stream || null,
           section: yearEnrollment?.section?.name || null,
           sectionId: yearEnrollment?.section?.id || null,
           user: student.user ? { ...student.user, _id: student.user.id } : null
@@ -875,12 +885,19 @@ const getStudents = async (req, res) => {
         include: {
           user: { select: { id: true, name: true, email: true, isActive: true } },
           guardians: true,
+          classes: { select: { id: true, name: true, stream: true } },
           // Only load the enrollment for the selected year — strict isolation
           enrollments: {
             where: enrollmentYearWhere,
             include: {
               academicYear: true,
-              section: { select: { id: true, name: true } }
+              section: {
+                select: {
+                  id: true,
+                  name: true,
+                  class: { select: { id: true, name: true, stream: true } }
+                }
+              }
             },
             take: 1
           }
@@ -905,6 +922,7 @@ const getStudents = async (req, res) => {
         ...student,
         _id: student.id,
         grade: yearEnrollment?.grade || student.grade,
+        stream: yearEnrollment?.stream || yearEnrollment?.section?.class?.stream || student.classes?.[0]?.stream || student.stream || null,
         section: yearEnrollment?.section?.name || null,
         sectionId: yearEnrollment?.section?.id || null,
         user: student.user ? { ...student.user, _id: student.user.id } : null,

@@ -35,6 +35,30 @@ const ACTIVE_ENROLLMENT_STATUSES = new Set(['Enrolled', 'Promoted', 'Repeated'])
 const formatCurrency = (amount) =>
   `ETB ${Number(amount || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 
+const resolveStudentStream = (student) => {
+  if (student.stream) return String(student.stream).trim();
+  const latestEnrollment = Array.isArray(student.enrollments) ? student.enrollments[0] : null;
+  if (latestEnrollment?.stream) return String(latestEnrollment.stream).trim();
+  if (latestEnrollment?.section?.class?.stream) return String(latestEnrollment.section.class.stream).trim();
+
+  const studentClasses = Array.isArray(student.classes) ? student.classes : [];
+  const classWithStream = studentClasses.find((c) => c.stream);
+  if (classWithStream?.stream) return String(classWithStream.stream).trim();
+
+  // Scan grade, section, class name for stream keywords
+  const textToScan = [
+    student.grade,
+    student.section,
+    latestEnrollment?.section?.name,
+    ...(studentClasses.map((c) => c.name)),
+  ].filter(Boolean).join(' ');
+
+  if (/\bnatural\b/i.test(textToScan)) return 'Natural';
+  if (/\bsocial\b/i.test(textToScan)) return 'Social';
+
+  return null;
+};
+
 // Derive a financial summary from a student's real fee records.
 const getFinancialStatus = (student) => {
   const fees = Array.isArray(student.fees) ? student.fees : [];
@@ -170,9 +194,11 @@ export default function Students() {
     const derivedAccount = getAccountStatus(student, financial);
     const userIsActive = student.user?.isActive ?? true;
     const account = userIsActive ? derivedAccount : 'Inactive';
+    const stream = resolveStudentStream(student);
 
     return {
       ...student,
+      stream,
       isActive: userIsActive,
       _financial: financial,
       _account: account,
@@ -180,11 +206,16 @@ export default function Students() {
   });
 }, [students]);
 
-  // Sections available for the currently-selected grade (derived from student data)
+  // Sections available for the currently-selected grade and stream (derived from student data)
   const availableSections = useMemo(() => {
-    const source = selectedClass === 'All'
+    let source = selectedClass === 'All'
       ? enrichedStudents
       : enrichedStudents.filter((s) => matchesClass(s.grade, selectedClass));
+
+    if (streamFilter !== 'All') {
+      source = source.filter((s) => String(s.stream || '').trim().toLowerCase() === streamFilter.trim().toLowerCase());
+    }
+
     const seen = new Map();
     source.forEach((s) => {
       if (s.section && s.sectionId && !seen.has(s.sectionId)) {
@@ -192,15 +223,29 @@ export default function Students() {
       }
     });
     return [...seen.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' }));
-  }, [selectedClass, enrichedStudents]);
+  }, [selectedClass, streamFilter, enrichedStudents]);
 
-  // Streams available for the currently-selected grade (derived from student data)
+  // Streams available for the currently-selected grade (derived from student data & known stream grades)
   const availableStreams = useMemo(() => {
     const source = selectedClass === 'All'
       ? enrichedStudents
       : enrichedStudents.filter((s) => matchesClass(s.grade, selectedClass));
     const seen = new Set();
-    source.forEach((s) => { if (s.stream) seen.add(s.stream); });
+
+    // Grade 11 and 12 in the curriculum have Natural and Social streams
+    const isStreamGrade = selectedClass === 'All'
+      ? source.some((s) => extractClassNumber(s.grade) === '11' || extractClassNumber(s.grade) === '12')
+      : (extractClassNumber(selectedClass) === '11' || extractClassNumber(selectedClass) === '12');
+
+    if (isStreamGrade) {
+      seen.add('Natural');
+      seen.add('Social');
+    }
+
+    source.forEach((s) => {
+      if (s.stream) seen.add(s.stream);
+    });
+
     return [...seen].sort((a, b) => String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }));
   }, [selectedClass, enrichedStudents]);
 
@@ -210,7 +255,11 @@ export default function Students() {
       const matchesCls = selectedClass === 'All' || matchesClass(student.grade, selectedClass);
       if (!matchesCls) return false;
       if (selectedSection !== 'All' && student.sectionId !== selectedSection) return false;
-      if (streamFilter !== 'All' && (student.stream || '') !== streamFilter) return false;
+      if (streamFilter !== 'All') {
+        const studentStream = String(student.stream || '').trim().toLowerCase();
+        const filterStream = String(streamFilter || '').trim().toLowerCase();
+        if (studentStream !== filterStream) return false;
+      }
       if (statusFilter !== 'All' && student._account !== statusFilter) return false;
       if (!term) return true;
       const guardian = getPrimaryGuardian(student);
@@ -221,8 +270,9 @@ export default function Students() {
   }, [searchTerm, selectedClass, selectedSection, streamFilter, statusFilter, enrichedStudents]);
 
   // Reset to first page whenever the result set changes shape.
-  // Reset section and stream when grade changes
+  // Reset section and stream when grade changes; reset section when stream changes
   useEffect(() => { setSelectedSection('All'); setStreamFilter('All'); }, [selectedClass]);
+  useEffect(() => { setSelectedSection('All'); }, [streamFilter]);
   useEffect(() => { setPage(1); }, [searchTerm, selectedClass, selectedSection, streamFilter, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
@@ -436,7 +486,8 @@ export default function Students() {
         <select 
           value={streamFilter}
           onChange={(e) => setStreamFilter(e.target.value)}
-          className="rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 outline-none focus:border-gray-300"
+          disabled={availableStreams.length === 0}
+          className="rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 outline-none focus:border-gray-300 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <option value="All">All Streams</option>
           {availableStreams.map((s) => (
