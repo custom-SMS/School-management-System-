@@ -4,7 +4,7 @@
   "description": "Backend for School Management System",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=400 server.js",
     "dev": "nodemon server.js",
     "test": "jest --forceExit --detectOpenHandles",
     "test:unit": "jest tests/gradeOrder.test.js",
