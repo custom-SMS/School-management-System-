@@ -22,6 +22,7 @@ interface WebsiteHeaderProps {
 export default function WebsiteHeader({ content, images }: WebsiteHeaderProps) {
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [activeNavId, setActiveNavId] = useState("home");
   const header = content?.header;
   const logoFallbackAlt = "Biyyaf Secondary School Logo";
   const logoSrc = websiteImageSource(header?.logo, images, websiteImages.logo);
@@ -34,11 +35,33 @@ export default function WebsiteHeader({ content, images }: WebsiteHeaderProps) {
   }));
 
   useEffect(() => {
-    const updateScrollState = () => setIsScrolled(window.scrollY > 24);
-    updateScrollState();
-    window.addEventListener("scroll", updateScrollState, { passive: true });
+    const handleScroll = () => {
+      setIsScrolled(window.scrollY > 24);
 
-    return () => window.removeEventListener("scroll", updateScrollState);
+      const isAtBottom =
+        window.innerHeight + window.scrollY >=
+        document.documentElement.scrollHeight - 60;
+      if (isAtBottom) {
+        setActiveNavId(navigation[navigation.length - 1].id);
+        return;
+      }
+
+      const scrollPos = window.scrollY + 120;
+      for (let i = navigation.length - 1; i >= 0; i--) {
+        const targetId = navigation[i].href.replace("#", "");
+        const elem = document.getElementById(targetId);
+        if (elem && elem.offsetTop <= scrollPos) {
+          setActiveNavId(navigation[i].id);
+          return;
+        }
+      }
+      setActiveNavId(navigation[0].id);
+    };
+
+    handleScroll();
+    window.addEventListener("scroll", handleScroll, { passive: true });
+
+    return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
   const closeMenu = () => setIsMenuOpen(false);
@@ -77,12 +100,15 @@ export default function WebsiteHeader({ content, images }: WebsiteHeaderProps) {
         </a>
 
         <nav aria-label="Main navigation" className="biyyaf-nav">
-          {navItems.map((item, index) => (
+          {navItems.map((item) => (
             <a
-              className={`biyyaf-nav__link${index === 0 ? " is-active" : ""}`}
+              className={`biyyaf-nav__link${activeNavId === item.id ? " is-active" : ""}`}
               href={item.href}
               key={item.href}
-              onClick={closeMenu}
+              onClick={() => {
+                setActiveNavId(item.id);
+                closeMenu();
+              }}
             >
               {item.label}
             </a>
@@ -112,10 +138,13 @@ export default function WebsiteHeader({ content, images }: WebsiteHeaderProps) {
         >
           {navItems.map((item) => (
             <a
-              className="biyyaf-mobile-nav__link"
+              className={`biyyaf-mobile-nav__link${activeNavId === item.id ? " is-active" : ""}`}
               href={item.href}
               key={item.href}
-              onClick={closeMenu}
+              onClick={() => {
+                setActiveNavId(item.id);
+                closeMenu();
+              }}
             >
               {item.label}
             </a>

@@ -99,50 +99,70 @@ CREATE TABLE website_cms."WebsitePublishOutbox" (
 );
 
 CREATE UNIQUE INDEX website_cms."WebsiteDocument_slug_key"
+CREATE UNIQUE INDEX "WebsiteDocument_slug_key"
     ON website_cms."WebsiteDocument"("slug");
 CREATE UNIQUE INDEX website_cms."WebsiteDocument_currentPublishedVersionId_key"
+CREATE UNIQUE INDEX "WebsiteDocument_currentPublishedVersionId_key"
     ON website_cms."WebsiteDocument"("currentPublishedVersionId");
 
 CREATE UNIQUE INDEX website_cms."WebsiteDraftWorkspace_documentId_key"
+CREATE UNIQUE INDEX "WebsiteDraftWorkspace_documentId_key"
     ON website_cms."WebsiteDraftWorkspace"("documentId");
 CREATE INDEX website_cms."WebsiteDraftWorkspace_updatedAt_idx"
+CREATE INDEX "WebsiteDraftWorkspace_updatedAt_idx"
     ON website_cms."WebsiteDraftWorkspace"("updatedAt");
 
 CREATE UNIQUE INDEX website_cms."WebsiteVersion_documentId_versionNumber_key"
+CREATE UNIQUE INDEX "WebsiteVersion_documentId_versionNumber_key"
     ON website_cms."WebsiteVersion"("documentId", "versionNumber");
 CREATE INDEX website_cms."WebsiteVersion_documentId_publishedAt_idx"
+CREATE INDEX "WebsiteVersion_documentId_publishedAt_idx"
     ON website_cms."WebsiteVersion"("documentId", "publishedAt");
 CREATE UNIQUE INDEX website_cms."WebsiteVersion_id_documentId_key"
+CREATE UNIQUE INDEX "WebsiteVersion_id_documentId_key"
     ON website_cms."WebsiteVersion"("id", "documentId");
 
 CREATE UNIQUE INDEX website_cms."WebsiteAsset_storageProvider_storageKey_key"
+CREATE UNIQUE INDEX "WebsiteAsset_storageProvider_storageKey_key"
     ON website_cms."WebsiteAsset"("storageProvider", "storageKey");
 CREATE INDEX website_cms."WebsiteAsset_status_createdAt_idx"
+CREATE INDEX "WebsiteAsset_status_createdAt_idx"
     ON website_cms."WebsiteAsset"("status", "createdAt");
 
 CREATE INDEX website_cms."WebsiteContentImageReference_assetId_idx"
+CREATE INDEX "WebsiteContentImageReference_assetId_idx"
     ON website_cms."WebsiteContentImageReference"("assetId");
 CREATE INDEX website_cms."WebsiteContentImageReference_draftWorkspaceId_idx"
+CREATE INDEX "WebsiteContentImageReference_draftWorkspaceId_idx"
     ON website_cms."WebsiteContentImageReference"("draftWorkspaceId");
 CREATE INDEX website_cms."WebsiteContentImageReference_versionId_idx"
+CREATE INDEX "WebsiteContentImageReference_versionId_idx"
     ON website_cms."WebsiteContentImageReference"("versionId");
 CREATE UNIQUE INDEX website_cms."WebsiteContentImageReference_draftWorkspaceId_sectionId_fie_key"
+CREATE UNIQUE INDEX "WebsiteContentImageReference_draftWorkspaceId_sectionId_fie_key"
     ON website_cms."WebsiteContentImageReference"("draftWorkspaceId", "sectionId", "fieldPath", "sortOrder");
 CREATE UNIQUE INDEX website_cms."WebsiteContentImageReference_versionId_sectionId_fieldPath__key"
+CREATE UNIQUE INDEX "WebsiteContentImageReference_versionId_sectionId_fieldPath__key"
     ON website_cms."WebsiteContentImageReference"("versionId", "sectionId", "fieldPath", "sortOrder");
 
 CREATE INDEX website_cms."WebsiteAuditLog_documentId_createdAt_idx"
+CREATE INDEX "WebsiteAuditLog_documentId_createdAt_idx"
     ON website_cms."WebsiteAuditLog"("documentId", "createdAt");
 CREATE INDEX website_cms."WebsiteAuditLog_actorId_createdAt_idx"
+CREATE INDEX "WebsiteAuditLog_actorId_createdAt_idx"
     ON website_cms."WebsiteAuditLog"("actorId", "createdAt");
 CREATE INDEX website_cms."WebsiteAuditLog_action_createdAt_idx"
+CREATE INDEX "WebsiteAuditLog_action_createdAt_idx"
     ON website_cms."WebsiteAuditLog"("action", "createdAt");
 
 CREATE UNIQUE INDEX website_cms."WebsitePublishOutbox_versionId_eventType_key"
+CREATE UNIQUE INDEX "WebsitePublishOutbox_versionId_eventType_key"
     ON website_cms."WebsitePublishOutbox"("versionId", "eventType");
 CREATE INDEX website_cms."WebsitePublishOutbox_status_availableAt_idx"
+CREATE INDEX "WebsitePublishOutbox_status_availableAt_idx"
     ON website_cms."WebsitePublishOutbox"("status", "availableAt");
 CREATE INDEX website_cms."WebsitePublishOutbox_documentId_createdAt_idx"
+CREATE INDEX "WebsitePublishOutbox_documentId_createdAt_idx"
     ON website_cms."WebsitePublishOutbox"("documentId", "createdAt");
 
 ALTER TABLE website_cms."WebsiteDocument"

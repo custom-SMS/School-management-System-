@@ -87,7 +87,10 @@
   z-index: 100;
   inset: 0 0 auto;
   color: #fff;
-  background: transparent;
+  background: rgb(10 24 68 / 84%);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 12%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   transition: background-color 180ms ease, box-shadow 180ms ease;
 }
 
@@ -1493,7 +1496,8 @@
     text-decoration: none;
   }
 
-  .biyyaf-mobile-nav__link:hover {
+  .biyyaf-mobile-nav__link:hover,
+  .biyyaf-mobile-nav__link.is-active {
     color: var(--biyyaf-gold);
   }
 
