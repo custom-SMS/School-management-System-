@@ -3,7 +3,6 @@ const router = express.Router();
 const { 
   login, 
   logout, 
-  registerInitialAdmin,
   getRolePermissions,
   updateRolePermissions,
   getCurrentUserPermissions
@@ -60,37 +59,7 @@ router.post('/login', authLimiter, login);
  */
 router.post('/logout', logout);
 
-/**
- * @swagger
- * /auth/register-admin:
- *   post:
- *     summary: Register an initial Admin user
- *     tags: [Authentication]
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - name
- *               - email
- *               - password
- *             properties:
- *               name:
- *                 type: string
- *               email:
- *                 type: string
- *               password:
- *                 type: string
- *               role:
- *                 type: string
- *                 example: 'Admin'
- *     responses:
- *       201:
- *         description: Admin user created successfully
- */
-router.post('/register-admin', authLimiter, registerInitialAdmin);
+
 
 /**
  * @swagger

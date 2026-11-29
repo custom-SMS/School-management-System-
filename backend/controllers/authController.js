@@ -1,7 +1,7 @@
 const prisma = require('../prisma');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { validateBody, loginSchema, registerAdminSchema } = require('../utils/validation');
+const { validateBody, loginSchema } = require('../utils/validation');
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -181,34 +181,6 @@ const logout = (req, res) => {
   res.json({ message: 'Logged out successfully' });
 };
 
-const registerInitialAdmin = async (req, res) => {
-  try {
-    const { name, email, password, role = 'Admin' } = registerAdminSchema.parse(req.body);
-
-    const existingUser = await prisma.user.findFirst({
-      where: { email }
-    });
-    if (existingUser) return res.status(400).json({ message: 'User already exists' });
-
-    // Hash password
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    const admin = await prisma.user.create({
-      data: {
-        name,
-        email,
-        password: hashedPassword,
-        role: role
-      }
-    });
-
-    res.status(201).json({ message: `${role} user created successfully` });
-  } catch (err) {
-    safeError(err, res);
-  }
-};
-
 const getRolePermissions = async (req, res) => {
   try {
     const perms = await prisma.rolePermission.findMany();
@@ -271,7 +243,6 @@ const getCurrentUserPermissions = async (req, res) => {
 module.exports = {
   login,
   logout,
-  registerInitialAdmin,
   getRolePermissions,
   updateRolePermissions,
   getCurrentUserPermissions

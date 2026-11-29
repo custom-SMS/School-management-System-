@@ -70,13 +70,6 @@ const loginSchema = z.object({
   path: ['identifier'],
 });
 
-const registerAdminSchema = z.object({
-  name: nameSchema,
-  email: emailSchema,
-  password: passwordSchema,
-  role: roleSchema.optional(),
-});
-
 // Teacher schemas
 const registerTeacherSchema = z.object({
   name: nameSchema,
@@ -254,7 +247,6 @@ module.exports = {
   gradeSchema,
   subjectSchema,
   loginSchema,
-  registerAdminSchema,
   registerTeacherSchema,
   updateTeacherSchema,
   createStudentSchema,
