@@ -14,6 +14,7 @@ import PWAInstallPrompt from "./components/PWAInstallPrompt";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import RegistrationGuard from "./components/RegistrationGuard";
+import BiyyafWebsite from "./pages/public/BiyyafWebsite";
 
 // Super Admin
 import SuperAdminDashboard from "./pages/superadmin/SuperAdminDashboard";
@@ -31,6 +32,7 @@ import Permissions from "./pages/Permissions";
 import AuditLogs from "./pages/AuditLogs";
 import SystemAnalytics from "./pages/superadmin/SystemAnalytics";
 import SystemNotifications from "./pages/superadmin/SystemNotifications";
+import WebsiteCms from "./pages/superadmin/WebsiteCms";
 
 // Admin
 import AdminDashboard from "./pages/admin/AdminDashboard";
@@ -116,7 +118,7 @@ function App() {
             />
             <Routes>
               <Route path="/login" element={<Login />} />
-              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/" element={<BiyyafWebsite />} />
               <Route
                 path="/parent-portal"
                 element={<Navigate to="/parent/dashboard" replace />}
@@ -224,6 +226,14 @@ function App() {
                 element={
                   <ProtectedRoute allowedRoles={["SuperAdmin"]}>
                     <SystemNotifications />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/super-admin/website"
+                element={
+                  <ProtectedRoute allowedRoles={["SuperAdmin"]}>
+                    <WebsiteCms />
                   </ProtectedRoute>
                 }
               />

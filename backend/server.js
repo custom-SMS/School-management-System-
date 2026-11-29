@@ -99,6 +99,7 @@ app.use('/api/employees', require('./routes/employeeRoutes'));
 app.use('/api/email', require('./routes/email'));
 app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/coursework', require('./routes/courseWorkRoutes'));
+app.use('/api', require('./routes/websiteRoutes'));
 
 
 
