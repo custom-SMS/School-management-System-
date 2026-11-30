@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useSettings } from '../hooks/useSettings';
@@ -9,10 +9,24 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
-  const { login } = useAuth();
+  const { login, user, isAuthenticated } = useAuth();
   const { branding, logoUrl } = useSettings();
   const navigate = useNavigate();
   const loginSectionRef = useRef(null);
+
+  useEffect(() => {
+    if (user && isAuthenticated) {
+      const landingByRole = {
+        SuperAdmin: '/super-admin/dashboard',
+        Admin: '/admin/dashboard',
+        Cashier: '/finance/dashboard',
+        Teacher: '/teacher/dashboard',
+        Student: '/student/dashboard',
+        Parent: '/parent/dashboard',
+      };
+      navigate(landingByRole[user?.role] || '/dashboard', { replace: true });
+    }
+  }, [user, isAuthenticated, navigate]);
 
 
   const handleSubmit = async (e) => {
@@ -38,7 +52,21 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#e7eff3] flex items-center justify-center p-4 sm:p-6 md:p-8 font-sans text-[#203e4f]">
+    <div className="min-h-screen w-full bg-[#e7eff3] flex flex-col items-center justify-center p-4 sm:p-6 md:p-8 font-sans text-[#203e4f]">
+      {/* Back to website button */}
+      <div className="w-full max-w-[1100px] mb-3 flex items-center justify-between">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-[#33566b] hover:text-[#203e4f] bg-white/90 hover:bg-white backdrop-blur-sm px-4 py-2 rounded-full shadow-xs border border-[#d2e2eb] transition-all hover:-translate-x-0.5 active:scale-[0.98]"
+          aria-label="Back to School Website"
+        >
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+          </svg>
+          <span>Back to School Website</span>
+        </Link>
+      </div>
+
       {/* Main card */}
       <div className="w-full max-w-[1100px] min-h-[680px] bg-white rounded-3xl shadow-2xl border border-[#d8e5ec] overflow-hidden grid md:grid-cols-2">
         
@@ -56,8 +84,8 @@ export default function Login() {
           />
           
           {/* Top brand header */}
-          <div className="relative z-10 flex items-center gap-4">
-            <div className="w-14 h-14 rounded-full bg-[#33566b] border border-white/30 ring-4 ring-white/10 flex items-center justify-center overflow-hidden shadow-md text-white font-black text-xl shrink-0">
+          <Link to="/" className="relative z-10 flex items-center gap-4 group/brand" title="Back to School Website">
+            <div className="w-14 h-14 rounded-full bg-[#33566b] border border-white/30 ring-4 ring-white/10 flex items-center justify-center overflow-hidden shadow-md text-white font-black text-xl shrink-0 group-hover/brand:scale-105 transition-transform">
               {logoUrl ? (
                 <img src={logoUrl} alt="" className="w-full h-full object-cover p-1 rounded-full" />
               ) : (
@@ -65,14 +93,14 @@ export default function Login() {
               )}
             </div>
             <div>
-              <span className="font-extrabold text-lg tracking-tight text-white block leading-snug">
+              <span className="font-extrabold text-lg tracking-tight text-white block leading-snug group-hover/brand:text-[#f8d07a] transition-colors">
                 {branding?.institutionNameEn || 'EduManage Ethiopia'}
               </span>
               <span className="text-[10px] font-bold uppercase tracking-widest text-[#9bbcc9] block">
                 Academic & Finance Portal
               </span>
             </div>
-          </div>
+          </Link>
 
           {/* Central message */}
           <div className="relative z-10 my-10 max-w-sm">
@@ -217,6 +245,16 @@ export default function Login() {
               </button>
             </form>
 
+            {/* Back to Public Landing Page */}
+            <div className="pt-4 border-t border-[#edf4f8] text-center">
+              <p className="text-xs text-[#7190a0]">
+                Looking for school admissions & information?{' '}
+                <Link to="/" className="font-bold text-[#203e4f] hover:underline inline-flex items-center gap-1">
+                  Visit Public Website
+                  <span aria-hidden="true">&rarr;</span>
+                </Link>
+              </p>
+            </div>
 
           </div>
         </div>

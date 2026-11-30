@@ -86,6 +86,7 @@
   position: fixed;
   z-index: 100;
   inset: 0 0 auto;
+  padding-top: env(safe-area-inset-top, 0px);
   color: #fff;
   background: rgb(10 24 68 / 84%);
   box-shadow: 0 8px 28px rgb(0 0 0 / 12%);
@@ -99,6 +100,16 @@
   box-shadow: 0 8px 28px rgb(0 0 0 / 12%);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
+}
+
+@media all and (display-mode: standalone) {
+  .biyyaf-header {
+    padding-top: max(env(safe-area-inset-top, 0px), 4px);
+    border-top: 2px solid var(--biyyaf-gold);
+  }
+  .biyyaf-header__inner {
+    min-height: 80px;
+  }
 }
 
 .biyyaf-header__inner {
@@ -196,7 +207,11 @@
   transition: color 160ms ease, border-color 160ms ease;
 }
 
-.biyyaf-nav__link:hover,
+.biyyaf-nav__link:hover {
+  color: var(--biyyaf-gold-light);
+  border-color: rgb(254 165 61 / 45%);
+}
+
 .biyyaf-nav__link.is-active {
   border-color: var(--biyyaf-gold);
   color: var(--biyyaf-gold);
