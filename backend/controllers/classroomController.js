@@ -12,6 +12,7 @@ const {
 } = require('../utils/classroomCacheKeys');
 
 const { ensureHomeroomAssignmentAllowed, resolveClassHomeroomTeacherId } = require('../utils/homeroomGuard');
+const { getAdminBranchScope, isBranchScopedAdmin, hasAdminBranchAccess, validateStudentsForClass } = require('../utils/branchAuth');
 const { createClassSchema, updateClassSchema, saveGradesSchema, recordAttendanceSchema } = require('../utils/validation');
 const { checkHistoricalAccess } = require('../utils/historicalCorrection');
 const { compileClassReportCards } = require('./reportCardController');
@@ -73,16 +74,24 @@ const mapGradeToResponse = (grade) => ({
 const isTeacherAssignedToClass = async (teacherId, classId, subject = null) => {
   if (!classId) return false;
 
-  // Get active academic year
-  const activeYear = await prisma.academicYear.findFirst({
-    where: { isActive: true }
+  const klass = await prisma.class.findUnique({
+    where: { id: classId },
+    select: { id: true, teacherId: true, academicYearId: true, subject: true }
   });
+  if (!klass) return false;
+
+  if (klass.teacherId && klass.teacherId === teacherId) return true;
+
+  const yearFilter = klass.academicYearId
+    ? { academicYearId: klass.academicYearId }
+    : {};
 
   const assignment = await prisma.teacherAssignment.findFirst({
-    where: { 
-      teacherId, 
+    where: {
+      teacherId,
       classId,
-      ...(activeYear ? { academicYearId: activeYear.id } : {})
+      ...yearFilter,
+      ...(klass.academicYearId ? {} : { academicYear: { isActive: true } })
     }
   });
 
@@ -93,15 +102,30 @@ const isTeacherAssignedToClass = async (teacherId, classId, subject = null) => {
   if (assignment && assignment.assignmentType === 'SubjectTeacher') {
     // If subject is specified, check if they teach that subject
     if (subject) {
-      return assignment.subjectId === subject || assignment.class?.subject === subject;
+      return assignment.subjectId === subject || klass.subject === subject;
     }
     return true;
   }
 
-  const klass = await prisma.class.findUnique({
-    where: { id: classId }
-  });
-  return !!klass && !!klass.teacherId && klass.teacherId === teacherId;
+  const [homeroomSection, classSubject] = await Promise.all([
+    prisma.section.findFirst({
+      where: {
+        classId,
+        homeroomTeacherId: teacherId,
+        ...yearFilter
+      },
+      select: { id: true }
+    }),
+    prisma.classSubject.findFirst({
+      where: {
+        classId,
+        teacherId
+      },
+      select: { id: true }
+    })
+  ]);
+
+  return Boolean(homeroomSection || classSubject);
 };
 
 const isTeacherAssignedToStudents = async (teacherId, studentIds = []) => {
@@ -355,6 +379,7 @@ const ensureTeacherAuthorization = async (req, classId, studentIds = []) => {
   if (classId && classId !== 'General') {
     const classAllowed = await isTeacherAssignedToClass(teacher.id, classId);
     if (classAllowed) return { ok: true, teacher };
+    return { ok: false, status: 403, message: 'Access denied. Class is not assigned to this teacher.' };
   }
 
   const studentAllowed = await isTeacherAssignedToStudents(teacher.id, studentIds);
@@ -395,8 +420,21 @@ const getAttendanceResponse = (attendance) => ({
 // @access  Private (Teacher/Admin)
 const recordAttendance = async (req, res) => {
   try {
-    const { classId, date, records, teacherId } = recordAttendanceSchema.parse(req.body);
+    const { classId, date, records } = recordAttendanceSchema.parse(req.body);
     const studentIds = (records || []).map((record) => record.student).filter(Boolean);
+
+    const targetClass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, branchId: true, name: true, grade: true, stream: true, academicYearId: true }
+    });
+
+    if (!targetClass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, targetClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
 
     const authorization = await ensureTeacherAuthorization(req, classId, studentIds);
     if (!authorization.ok) {
@@ -411,12 +449,28 @@ const recordAttendance = async (req, res) => {
       return res.status(400).json({ message: 'Cannot record attendance for a future date.' });
     }
 
-    const teacherProfile = authorization.teacher || await getTeacherProfile(req.user._id);
-    const targetClass = await resolveTeacherClass(teacherProfile?.id || teacherId, classId, studentIds);
-
     const activeYear = await prisma.academicYear.findFirst({
-      where: { isActive: true, branchId: targetClass?.branchId || undefined }
+      where: { isActive: true, branchId: targetClass.branchId || undefined }
+    }) || await prisma.academicYear.findFirst({
+      where: { isActive: true }
     });
+
+    const targetYearId = targetClass.academicYearId || activeYear?.id || null;
+    const targetYear = targetYearId
+      ? await prisma.academicYear.findUnique({ where: { id: targetYearId }, select: { isActive: true } })
+      : null;
+    const isHistoricalEdit = Boolean(targetYear && !targetYear.isActive && req.user?.role === 'SuperAdmin');
+
+    const studentValidation = await validateStudentsForClass(prisma, {
+      targetClass,
+      targetYearId,
+      studentIds,
+      req,
+      isHistoricalEdit
+    });
+    if (!studentValidation.ok) {
+      return res.status(studentValidation.status).json({ message: studentValidation.message });
+    }
 
     const existingAttendance = await prisma.attendance.findFirst({
       where: {
@@ -738,23 +792,31 @@ const saveGrades = async (req, res) => {
 
     const studentIds = (gradesData || []).map((data) => data.student).filter(Boolean);
 
+    const klass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, teacherId: true, branchId: true, name: true, grade: true, stream: true, academicYearId: true }
+    });
+
+    if (!klass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, klass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
     const authorization = await ensureTeacherAuthorization(req, classId, studentIds);
     if (!authorization.ok) {
       return res.status(authorization.status).json({ message: authorization.message });
     }
 
-    const klass = await prisma.class.findUnique({
-      where: { id: classId },
-      select: { teacherId: true, branchId: true }
-    });
-
     const activeYear = await prisma.academicYear.findFirst({
-      where: { isActive: true, branchId: klass?.branchId || undefined }
+      where: { isActive: true, branchId: klass.branchId || undefined }
     }) || await prisma.academicYear.findFirst({
       where: { isActive: true }
     });
 
-    const targetYearId = academicYearId || activeYear?.id;
+    const targetYearId = academicYearId || activeYear?.id || klass.academicYearId;
 
     if (!targetYearId) {
       return res.status(400).json({ message: 'Academic year context could not be resolved.' });
@@ -764,6 +826,18 @@ const saveGrades = async (req, res) => {
     const histCheck = await checkHistoricalAccess(req, targetYearId);
     if (!histCheck.ok) {
       return res.status(histCheck.status).json({ message: histCheck.message });
+    }
+
+    // Validate all submitted students belong to the target class / enrollment before any writes
+    const studentValidation = await validateStudentsForClass(prisma, {
+      targetClass: klass,
+      targetYearId,
+      studentIds,
+      req,
+      isHistoricalEdit: Boolean(histCheck.reason)
+    });
+    if (!studentValidation.ok) {
+      return res.status(studentValidation.status).json({ message: studentValidation.message });
     }
 
     // Fetch active grading structure weights for the class's branch
@@ -834,8 +908,8 @@ const saveGrades = async (req, res) => {
       }
     }
 
-    const results = [];
-
+    // Pre-validate every grade entry before performing any database writes
+    const preparedGrades = [];
     for (let data of gradesData) {
       const marks = data.marks || {};
 
@@ -871,10 +945,27 @@ const saveGrades = async (req, res) => {
       const test = Number(marks.test || 0);
 
       const percentage = Number(total.toFixed(2));
+      preparedGrades.push({
+        studentId: data.student,
+        componentScores,
+        total,
+        quiz,
+        assignment,
+        test,
+        midterm,
+        final,
+        percentage
+      });
+    }
+
+    const results = [];
+
+    for (let item of preparedGrades) {
+      const { studentId: gradeStudentId, componentScores, total, quiz, assignment, test, midterm, final, percentage } = item;
 
       const existingGrade = await prisma.grade.findFirst({
         where: {
-          studentId: data.student,
+          studentId: gradeStudentId,
           classId,
           subject,
           ...(activeSemester?.id ? { semesterId: activeSemester.id } : {}),
@@ -907,7 +998,7 @@ const saveGrades = async (req, res) => {
           existingGrade.final !== final
         )) {
           const studentObj = await prisma.student.findUnique({
-            where: { id: data.student },
+            where: { id: gradeStudentId },
             include: { user: { select: { name: true } } }
           });
 
@@ -946,7 +1037,7 @@ const saveGrades = async (req, res) => {
       } else {
         savedGrade = await prisma.grade.create({
           data: {
-            studentId: data.student,
+            studentId: gradeStudentId,
             classId,
             subject,
             ...gradeData,
@@ -957,7 +1048,7 @@ const saveGrades = async (req, res) => {
       // Apply submission status via raw SQL if active year submitting to homeroom
       if (submitToHomeroom && !histCheck.reason) {
         const now = new Date().toISOString();
-        const studentHomeroomTeacherId = studentSectionTeacherMap.get(data.student) || classHomeroomTeacherId;
+        const studentHomeroomTeacherId = studentSectionTeacherMap.get(gradeStudentId) || classHomeroomTeacherId;
         await prisma.$executeRawUnsafe(
           `UPDATE "Grade" SET "submissionStatus" = 'SubmittedToHomeroom', "submittedAt" = $1::timestamp, "submittedToId" = $2 WHERE id = $3`,
           now, studentHomeroomTeacherId, savedGrade.id
@@ -1503,7 +1594,14 @@ const createClass = async (req, res) => {
       });
     }
 
-    const branchId = req.branchFilter?.branchId || null;
+    const branchScope = getAdminBranchScope(req);
+    if (branchScope.scoped && (!branchScope.branchId || branchScope.branchId === '__none__')) {
+      return res.status(403).json({ message: 'Access denied. Your account is not assigned to a valid branch.' });
+    }
+
+    const branchId = branchScope.scoped
+      ? branchScope.branchId
+      : (req.branchFilter?.branchId || req.body.branchId || null);
 
     // Get the active academic year
     const activeYear = await prisma.academicYear.findFirst({
@@ -1524,7 +1622,7 @@ const createClass = async (req, res) => {
         },
         academicYearId: activeYear.id,
         stream: stream || null,
-        ...(req.branchFilter || {})
+        ...(branchId ? { branchId } : (req.branchFilter || {}))
       }
     });
 
@@ -1533,10 +1631,43 @@ const createClass = async (req, res) => {
     }
 
     if (teacherId) {
+      const teacher = await prisma.teacher.findUnique({
+        where: { id: teacherId },
+        select: { id: true, branchId: true }
+      });
+      if (!teacher) {
+        return res.status(404).json({ message: 'Selected teacher was not found.' });
+      }
+      if (!hasAdminBranchAccess(req, teacher.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Teacher belongs to another branch.' });
+      }
+      if (branchId && teacher.branchId && teacher.branchId !== branchId) {
+        return res.status(400).json({ message: 'Teacher belongs to a different branch than the target class.' });
+      }
+
       const homeroomCheck = await ensureHomeroomAssignmentAllowed(prisma, { teacherId });
 
       if (!homeroomCheck.ok) {
         return res.status(400).json({ message: homeroomCheck.message });
+      }
+    }
+
+    if (Array.isArray(subjectIds) && subjectIds.length > 0) {
+      const uniqueSubjectIds = [...new Set(subjectIds.filter(Boolean))];
+      const subjects = await prisma.subject.findMany({
+        where: { id: { in: uniqueSubjectIds } },
+        select: { id: true, branchId: true }
+      });
+      if (subjects.length !== uniqueSubjectIds.length) {
+        return res.status(404).json({ message: 'One or more selected subjects were not found.' });
+      }
+      for (const subj of subjects) {
+        if (subj.branchId && !hasAdminBranchAccess(req, subj.branchId)) {
+          return res.status(403).json({ message: 'Access denied. Subject belongs to another branch.' });
+        }
+        if (branchId && subj.branchId && subj.branchId !== branchId) {
+          return res.status(400).json({ message: 'One or more subjects belong to another branch.' });
+        }
       }
     }
 
@@ -1700,6 +1831,10 @@ const updateClass = async (req, res) => {
       return res.status(404).json({ message: 'Class not found.' });
     }
 
+    if (!hasAdminBranchAccess(req, existingClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
     const updateData = {};
 
     if (name !== undefined) {
@@ -1709,12 +1844,13 @@ const updateClass = async (req, res) => {
           message: `Invalid class name. Allowed classes are: ${ALLOWED_CLASS_NAMES.join(', ')}.`
         });
       }
-      // Check duplicate name (excluding self)
+      // Check duplicate name (excluding self) within the same branch and academic year
       const duplicate = await prisma.class.findFirst({
         where: {
           name: { equals: normalizedName, mode: 'insensitive' },
           id: { not: id },
-          ...(req.branchFilter || {})
+          academicYearId: existingClass.academicYearId,
+          ...(existingClass.branchId ? { branchId: existingClass.branchId } : {})
         }
       });
       if (duplicate) {
@@ -1729,6 +1865,20 @@ const updateClass = async (req, res) => {
 
     if (teacherId !== undefined) {
       if (teacherId) {
+        const teacher = await prisma.teacher.findUnique({
+          where: { id: teacherId },
+          select: { id: true, branchId: true }
+        });
+        if (!teacher) {
+          return res.status(404).json({ message: 'Selected teacher was not found.' });
+        }
+        if (!hasAdminBranchAccess(req, teacher.branchId)) {
+          return res.status(403).json({ message: 'Access denied. Teacher belongs to another branch.' });
+        }
+        if (existingClass.branchId && teacher.branchId && teacher.branchId !== existingClass.branchId) {
+          return res.status(400).json({ message: 'Teacher belongs to a different branch than the target class.' });
+        }
+
         const homeroomCheck = await ensureHomeroomAssignmentAllowed(prisma, { teacherId, excludeClassId: id });
         if (!homeroomCheck.ok) {
           return res.status(400).json({ message: homeroomCheck.message });
@@ -1774,6 +1924,10 @@ const deleteClass = async (req, res) => {
 
     if (!existingClass) {
       return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, existingClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
     }
 
     const relatedCount =
@@ -1835,6 +1989,10 @@ const forceDeleteClass = async (req, res) => {
 
     if (!existingClass) {
       return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, existingClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
     }
 
     const studentsToDetach = await prisma.student.findMany({
@@ -1938,6 +2096,10 @@ const createSection = async (req, res) => {
 
     if (!existingClass) {
       return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, existingClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
     }
 
     // Get the active academic year
@@ -2098,11 +2260,18 @@ const updateSection = async (req, res) => {
     const { name, homeroomTeacherId } = req.body;
 
     const section = await prisma.section.findUnique({
-      where: { id: sectionId }
+      where: { id: sectionId },
+      include: {
+        class: { select: { id: true, branchId: true } }
+      }
     });
 
     if (!section) {
       return res.status(404).json({ message: 'Section not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, section.class?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Section does not belong to your branch.' });
     }
 
     const normalizedSectionName = typeof name === 'string' && name.trim()
@@ -2129,7 +2298,15 @@ const updateSection = async (req, res) => {
       });
 
       if (!teacherExists) {
-        return res.status(400).json({ message: 'Selected homeroom teacher was not found.' });
+        return res.status(404).json({ message: 'Selected homeroom teacher was not found.' });
+      }
+
+      if (!hasAdminBranchAccess(req, teacherExists.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Homeroom teacher belongs to another branch.' });
+      }
+
+      if (section.class?.branchId && teacherExists.branchId && teacherExists.branchId !== section.class.branchId) {
+        return res.status(400).json({ message: 'Selected homeroom teacher belongs to a different branch than the class.' });
       }
 
       const homeroomCheck = await ensureHomeroomAssignmentAllowed(prisma, {
@@ -2241,6 +2418,9 @@ const deleteSection = async (req, res) => {
     const section = await prisma.section.findUnique({
       where: { id: sectionId },
       include: {
+        class: {
+          select: { id: true, branchId: true }
+        },
         enrollments: {
           where: { status: { in: ['Enrolled', 'Promoted', 'Repeated'] } },
           select: { id: true }
@@ -2250,6 +2430,10 @@ const deleteSection = async (req, res) => {
 
     if (!section) {
       return res.status(404).json({ message: 'Section not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, section.class?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Section does not belong to your branch.' });
     }
 
     if (section.enrollments.length > 0) {
@@ -2386,12 +2570,16 @@ const assignStudentsToSection = async (req, res) => {
     const section = await prisma.section.findUnique({
       where: { id: sectionId },
       include: {
-        class: { select: { id: true, name: true, branchId: true } }
+        class: { select: { id: true, name: true, grade: true, stream: true, branchId: true, academicYearId: true } }
       }
     });
 
     if (!section) {
       return res.status(404).json({ message: 'Section not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, section.class?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Section does not belong to your branch.' });
     }
 
     const activeYear = await getSelectedYear(req, section.class?.branchId);
@@ -2404,12 +2592,45 @@ const assignStudentsToSection = async (req, res) => {
     const students = uniqueStudentIds.length
       ? await prisma.student.findMany({
         where: { id: { in: uniqueStudentIds } },
-        select: { id: true, grade: true }
+        select: {
+          id: true,
+          grade: true,
+          branchId: true,
+          classes: {
+            where: { id: section.class.id },
+            select: { id: true }
+          },
+          enrollments: {
+            where: { academicYearId: activeYear.id },
+            select: {
+              id: true,
+              sectionId: true,
+              section: { select: { classId: true } }
+            }
+          }
+        }
       })
       : [];
 
     if (students.length !== uniqueStudentIds.length) {
-      return res.status(400).json({ message: 'One or more selected students were not found.' });
+      return res.status(404).json({ message: 'One or more selected students were not found.' });
+    }
+
+    const scopedAdmin = isBranchScopedAdmin(req);
+    for (const student of students) {
+      const enrolledInSameClass = (student.enrollments || []).some(
+        (e) => e.section?.classId === section.class.id
+      );
+      const inSameDirectClass = (student.classes || []).some((c) => c.id === section.class.id);
+
+      if (!enrolledInSameClass && !inSameDirectClass) {
+        if (scopedAdmin && !hasAdminBranchAccess(req, student.branchId)) {
+          return res.status(403).json({ message: 'Access denied. One or more selected students belong to another branch.' });
+        }
+        if (section.class?.branchId && student.branchId && student.branchId !== section.class.branchId) {
+          return res.status(400).json({ message: 'One or more selected students belong to another branch.' });
+        }
+      }
     }
 
     const invalidStudent = students.find((student) => {
@@ -2486,9 +2707,37 @@ const addSubjectToClass = async (req, res) => {
       return res.status(404).json({ message: 'Class not found.' });
     }
 
+    if (!hasAdminBranchAccess(req, classExists.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
     const subjectExists = await prisma.subject.findUnique({ where: { id: subjectId } });
     if (!subjectExists) {
       return res.status(404).json({ message: 'Subject not found.' });
+    }
+
+    if (subjectExists.branchId && !hasAdminBranchAccess(req, subjectExists.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Subject belongs to another branch.' });
+    }
+
+    if (classExists.branchId && subjectExists.branchId && subjectExists.branchId !== classExists.branchId) {
+      return res.status(400).json({ message: 'Subject belongs to a different branch than the target class.' });
+    }
+
+    if (teacherId) {
+      const teacherExists = await prisma.teacher.findUnique({
+        where: { id: teacherId },
+        select: { id: true, branchId: true }
+      });
+      if (!teacherExists) {
+        return res.status(404).json({ message: 'Teacher not found.' });
+      }
+      if (!hasAdminBranchAccess(req, teacherExists.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Teacher belongs to another branch.' });
+      }
+      if (classExists.branchId && teacherExists.branchId && teacherExists.branchId !== classExists.branchId) {
+        return res.status(400).json({ message: 'Teacher belongs to a different branch than the target class.' });
+      }
     }
 
     const existing = await prisma.classSubject.findUnique({
@@ -2532,6 +2781,17 @@ const addSubjectToClass = async (req, res) => {
 const removeSubjectFromClass = async (req, res) => {
   try {
     const { classId, subjectId } = req.params;
+
+    const targetClass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, branchId: true }
+    });
+    if (!targetClass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+    if (!hasAdminBranchAccess(req, targetClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
 
     const classSubject = await prisma.classSubject.findUnique({
       where: {
@@ -2591,12 +2851,26 @@ const updateClassSubjectTeacher = async (req, res) => {
     const { classId, subjectId } = req.params;
     const { teacherId } = req.body;
 
+    const targetClass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, branchId: true }
+    });
+    if (!targetClass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+    if (!hasAdminBranchAccess(req, targetClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
     const classSubject = await prisma.classSubject.findUnique({
       where: {
         classId_subjectId: {
           classId,
           subjectId
         }
+      },
+      include: {
+        subject: { select: { id: true, branchId: true } }
       }
     });
 
@@ -2604,10 +2878,24 @@ const updateClassSubjectTeacher = async (req, res) => {
       return res.status(404).json({ message: 'Subject not found in this class.' });
     }
 
+    if (classSubject.subject?.branchId && !hasAdminBranchAccess(req, classSubject.subject.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Subject belongs to another branch.' });
+    }
+
+    if (targetClass.branchId && classSubject.subject?.branchId && classSubject.subject.branchId !== targetClass.branchId) {
+      return res.status(400).json({ message: 'Subject belongs to a different branch than the target class.' });
+    }
+
     if (teacherId) {
       const teacherExists = await prisma.teacher.findUnique({ where: { id: teacherId } });
       if (!teacherExists) {
         return res.status(404).json({ message: 'Teacher not found.' });
+      }
+      if (!hasAdminBranchAccess(req, teacherExists.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Teacher belongs to another branch.' });
+      }
+      if (targetClass.branchId && teacherExists.branchId && teacherExists.branchId !== targetClass.branchId) {
+        return res.status(400).json({ message: 'Teacher belongs to a different branch than the target class.' });
       }
     }
 

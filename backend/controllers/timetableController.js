@@ -1,6 +1,7 @@
 const prisma = require('../prisma');
 const { getActiveAcademicYear } = require('../utils/academicYear');
 const { logActivity } = require('../middleware/auditLogger');
+const { hasAdminBranchAccess } = require('../utils/branchAuth');
 
 // Create or update a timetable slot
 const createTimetableSlot = async (req, res) => {
@@ -490,6 +491,18 @@ const getStudentTimetable = async (req, res) => {
 const deleteTimetableSlot = async (req, res) => {
   try {
     const { id } = req.params;
+    const slot = await prisma.timetable.findUnique({
+      where: { id },
+      include: {
+        class: { select: { id: true, branchId: true } }
+      }
+    });
+    if (!slot) {
+      return res.status(404).json({ message: 'Timetable slot not found.' });
+    }
+    if (!hasAdminBranchAccess(req, slot.class?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Timetable slot belongs to another branch.' });
+    }
     await prisma.timetable.delete({
       where: { id }
     });
