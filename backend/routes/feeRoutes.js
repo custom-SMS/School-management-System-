@@ -24,7 +24,7 @@ const {
   getReceipt,
   downloadReceiptPdf
 } = require('../controllers/feeController');
-const { verifyToken, checkRole, injectBranchFilter } = require('../middleware/authMiddleware');
+const { verifyToken, checkRole, checkPermission, injectBranchFilter } = require('../middleware/authMiddleware');
 const { sensitiveLimiter } = require('../middleware/rateLimiter');
 
 /**
@@ -65,7 +65,7 @@ const { sensitiveLimiter } = require('../middleware/rateLimiter');
  *       201:
  *         description: Payment recorded
  */
-router.post('/', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), recordPayment);
+router.post('/', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), checkPermission('manage_fees'), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), recordPayment);
 
 /**
  * @swagger
@@ -208,7 +208,7 @@ router.get('/structures', verifyToken, injectBranchFilter, setCacheResource('fee
  *       201:
  *         description: Invoices generated
  */
-router.post('/generate', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), generateMonthlyFees);
+router.post('/generate', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), checkPermission('manage_fees'), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), generateMonthlyFees);
 
 /**
  * @swagger
@@ -223,7 +223,7 @@ router.post('/generate', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier
  *       200:
  *         description: Reminders sent
  */
-router.post('/reminders', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), sendBulkFeeReminders);
+router.post('/reminders', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), checkPermission('manage_fees'), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), sendBulkFeeReminders);
 
 // Cashier desk
 
@@ -263,9 +263,9 @@ router.get('/outstanding', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashi
  */
 router.get('/payments', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, getCashierPayments);
 
-router.patch('/:feeId/pay', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), markFeePaidInCash);
+router.patch('/:feeId/pay', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), checkPermission('verify_payments'), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), markFeePaidInCash);
 
-router.post('/payments/:paymentId/void', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), voidPayment);
+router.post('/payments/:paymentId/void', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier']), checkPermission('verify_payments'), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), voidPayment);
 
 // Student/Parent fee portal
 
@@ -366,7 +366,7 @@ router.get('/pending-verifications', verifyToken, checkRole(['Admin', 'SuperAdmi
  *       200:
  *         description: Payment verified
  */
-router.patch('/verify/:paymentId', verifyToken, checkRole(['Cashier', 'SuperAdmin']), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), verifyPayment);
+router.patch('/verify/:paymentId', verifyToken, checkRole(['Cashier', 'SuperAdmin']), checkPermission('verify_payments'), injectBranchFilter, sensitiveLimiter, invalidateResource('fees'), verifyPayment);
 
 /**
  * @swagger
@@ -387,7 +387,7 @@ router.patch('/verify/:paymentId', verifyToken, checkRole(['Cashier', 'SuperAdmi
  *       200:
  *         description: Receipt details
  */
-router.get('/receipts/:paymentId', verifyToken, setCacheResource('fees'), globalCacheMiddleware, getReceipt);
+router.get('/receipts/:paymentId', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier', 'Student', 'Parent']), injectBranchFilter, getReceipt);
 
 /**
  * @swagger
@@ -413,6 +413,6 @@ router.get('/receipts/:paymentId', verifyToken, setCacheResource('fees'), global
  *               type: string
  *               format: binary
  */
-router.get('/receipts/:paymentId/pdf', verifyToken, setCacheResource('fees'), globalCacheMiddleware, downloadReceiptPdf);
+router.get('/receipts/:paymentId/pdf', verifyToken, checkRole(['Admin', 'SuperAdmin', 'Cashier', 'Student', 'Parent']), injectBranchFilter, downloadReceiptPdf);
 
 module.exports = router;

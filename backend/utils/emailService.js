@@ -126,8 +126,71 @@ const sendParentMessageEmail = async ({ to, parentName, studentNames, senderLabe
   return result;
 };
 
+const sendAccountActivationEmail = async ({
+  to,
+  recipientName,
+  studentName,
+  accountRole,
+  accountIdentifier,
+  activationUrl,
+  extraAccounts = [],
+}) => {
+  const fromAddress = EMAIL_FROM || 'onboarding@resend.dev';
+
+  console.log(`[emailService] Sending account activation email to: ${to}`);
+
+  const extraHtml = (extraAccounts || [])
+    .map(
+      (item) => `
+      <div style="margin-top:12px;padding:12px;border:1px solid #d8e5ec;border-radius:8px;">
+        <p style="margin:0 0 6px 0;"><strong>${item.accountRole} Account (${item.accountIdentifier})</strong></p>
+        <p style="margin:0;"><a href="${item.activationUrl}">Activate ${item.accountRole} Account &amp; Set Password</a></p>
+      </div>
+    `
+    )
+    .join('');
+
+  const extraText = (extraAccounts || [])
+    .map((item) => `\n${item.accountRole} Account (${item.accountIdentifier}): ${item.activationUrl}`)
+    .join('');
+
+  const primaryBlockHtml = activationUrl
+    ? `
+      <p>Your <strong>${accountRole}</strong> account (${accountIdentifier}) has been created and is waiting for you to set a password.</p>
+      <p><a href="${activationUrl}">Click here to activate your account and set your password</a> (single-use link, valid for 48 hours).</p>
+    `
+    : `<p>Your existing <strong>${accountRole}</strong> account (${accountIdentifier}) has been linked to <strong>${studentName}</strong>.</p>`;
+
+  const primaryBlockText = activationUrl
+    ? `Your ${accountRole} account (${accountIdentifier}) has been created. Activate it and set your password using this single-use link (valid for 48 hours): ${activationUrl}`
+    : `Your existing ${accountRole} account (${accountIdentifier}) has been linked to ${studentName}.`;
+
+  const result = await _send({
+    from: fromAddress,
+    to,
+    subject: `Registration Confirmation & Account Activation - ${studentName}`,
+    html: `
+      <h2>Welcome to School Management System</h2>
+      <p>Dear ${recipientName || 'Parent / Student'},</p>
+      <p><strong>${studentName}</strong> has been successfully registered in our School Management System.</p>
+      ${primaryBlockHtml}
+      ${extraHtml}
+      <p>If you did not expect this registration, please contact the school administration immediately.</p>
+      <p>Best regards,<br>School Management System</p>
+    `,
+    text: `Welcome to School Management System\n\nDear ${recipientName || 'Parent / Student'},\n\n${studentName} has been successfully registered.\n\n${primaryBlockText}${extraText}\n\nIf you did not expect this registration, please contact the school administration.\n\nBest regards,\nSchool Management System`,
+  });
+
+  if (!result.success) {
+    throw new Error(result.error || 'Failed to send account activation email');
+  }
+
+  return result;
+};
+
 module.exports = {
   sendGuardianCredentialsEmail,
+  sendAccountActivationEmail,
   sendTeacherCredentialsEmail,
   sendParentMessageEmail,
 };

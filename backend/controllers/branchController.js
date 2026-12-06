@@ -1,5 +1,7 @@
 const prisma = require('../prisma');
 const { logActivity } = require('../middleware/auditLogger');
+const { sendSafeError } = require('../utils/errorHandler');
+const { bumpUserSessionVersion } = require('../utils/sessionRevocation');
 
 // ─── Schools ──────────────────────────────────────────────────────────────────
 
@@ -11,7 +13,7 @@ const getSchools = async (req, res) => {
     });
     res.json(schools);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -27,7 +29,7 @@ const createSchool = async (req, res) => {
     res.status(201).json(school);
   } catch (err) {
     if (err.code === 'P2002') return res.status(400).json({ message: 'School code already exists.' });
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -42,7 +44,7 @@ const updateSchool = async (req, res) => {
     await logActivity(req.user._id, 'Update School', id, `Updated school: ${school.name}`);
     res.json(school);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -75,7 +77,7 @@ const deleteSchool = async (req, res) => {
     await logActivity(req.user._id, 'Delete School', id, `Deleted school: ${school.name}`);
     res.json({ message: 'School deleted.' });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 const deleteBranch = async (req, res) => {
@@ -131,7 +133,7 @@ const deleteBranch = async (req, res) => {
     await logActivity(req.user._id, 'Delete Branch', id, `Deleted branch: ${branch.name}`);
     res.json({ message: 'Branch deleted.' });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -153,7 +155,7 @@ const getBranches = async (req, res) => {
     });
     res.json(branches);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -174,7 +176,7 @@ const getBranchById = async (req, res) => {
     if (!branch) return res.status(404).json({ message: 'Branch not found.' });
     res.json(branch);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -191,7 +193,7 @@ const createBranch = async (req, res) => {
     res.status(201).json(branch);
   } catch (err) {
     if (err.code === 'P2002') return res.status(400).json({ message: 'Branch code already exists in this school.' });
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -206,7 +208,7 @@ const updateBranch = async (req, res) => {
     await logActivity(req.user._id, 'Update Branch', id, `Updated branch: ${branch.name}`);
     res.json(branch);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -227,7 +229,7 @@ const getLevelsByBranch = async (req, res) => {
     });
     res.json(levels);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -243,7 +245,7 @@ const createLevel = async (req, res) => {
     res.status(201).json(level);
   } catch (err) {
     if (err.code === 'P2002') return res.status(400).json({ message: 'Level name already exists in this branch.' });
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -258,7 +260,7 @@ const updateLevel = async (req, res) => {
     await logActivity(req.user._id, 'Update Level', id, `Updated level: ${level.name}`);
     res.json(level);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -277,7 +279,7 @@ const deleteLevel = async (req, res) => {
     await logActivity(req.user._id, 'Delete Level', id, `Deleted level: ${level.name}`);
     res.json({ message: 'Level deleted.' });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -301,7 +303,7 @@ const getUserScopes = async (req, res) => {
     });
     res.json(scopes);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
@@ -337,23 +339,31 @@ const assignUserScope = async (req, res) => {
     if (scopeType === 'Cashier') {
       await prisma.user.update({ where: { id: userId }, data: { role: 'Cashier' } });
     }
+    await bumpUserSessionVersion(userId);
 
     await logActivity(req.user._id, 'Assign User Scope', userId,
       `Assigned ${scopeType} to user ${userId} (branch: ${branchId}, level: ${levelId})`);
     res.status(201).json(scope);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
 const removeUserScope = async (req, res) => {
   try {
     const { id } = req.params;
+    const existingScope = await prisma.userScope.findUnique({
+      where: { id },
+      select: { id: true, userId: true },
+    });
     await prisma.userScope.delete({ where: { id } });
+    if (existingScope?.userId) {
+      await bumpUserSessionVersion(existingScope.userId);
+    }
     await logActivity(req.user._id, 'Remove User Scope', id, `Removed user scope ${id}`);
     res.json({ message: 'Scope removed.' });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 

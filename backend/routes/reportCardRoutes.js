@@ -24,7 +24,7 @@ const { sensitiveLimiter } = require('../middleware/rateLimiter');
 
 // Full Dynamic Report Card Endpoints
 router.get('/full/:studentId/:academicYearId', verifyToken, injectBranchFilter, getDynamicReportCard);
-router.put('/full/:studentId/:academicYearId', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), invalidateResource('report-cards'), updateDynamicReportCard);
+router.put('/full/:studentId/:academicYearId', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, invalidateResource('report-cards'), updateDynamicReportCard);
 
 // Compile (Admin/SuperAdmin/BranchAdmin/Teacher)
 router.post('/compile', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin', 'BranchAdmin', 'LevelAdmin'], allowedRoles: ['SuperAdmin', 'Admin', 'Teacher'] }), injectBranchFilter, sensitiveLimiter, invalidateResource('report-cards'), compileReportCards);
@@ -34,7 +34,7 @@ router.post('/publish', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin',
 router.post('/unpublish', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin', 'BranchAdmin', 'LevelAdmin'], allowedRoles: ['SuperAdmin', 'Admin'] }), injectBranchFilter, sensitiveLimiter, invalidateResource('report-cards'), unpublishReportCards);
 
 // Homeroom teacher: bulk submit to Admin
-router.post('/submit-to-admin', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), sensitiveLimiter, invalidateResource('report-cards'), submitToAdmin);
+router.post('/submit-to-admin', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, sensitiveLimiter, invalidateResource('report-cards'), submitToAdmin);
 
 // Get report cards by class (Teacher/Admin/SuperAdmin)
 // MUST be before /:studentId/:academicYearId to avoid route conflict
@@ -44,16 +44,16 @@ router.get('/class/:classId/:academicYearId', verifyToken, checkRole(['SuperAdmi
 router.get('/:studentId/:academicYearId', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, setCacheResource('report-cards'), globalCacheMiddleware, getReportCard);
 
 // Toggle publish for a single report card (Admin/SuperAdmin/BranchAdmin)
-router.patch('/:id/publish', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin', 'BranchAdmin', 'LevelAdmin'], allowedRoles: ['SuperAdmin', 'Admin'] }), invalidateResource('report-cards'), togglePublishOne);
+router.patch('/:id/publish', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin', 'BranchAdmin', 'LevelAdmin'], allowedRoles: ['SuperAdmin', 'Admin'] }), injectBranchFilter, invalidateResource('report-cards'), togglePublishOne);
 
 // Teacher comments
-router.patch('/:id/comments', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), invalidateResource('report-cards'), updateReportComments);
+router.patch('/:id/comments', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, invalidateResource('report-cards'), updateReportComments);
 
 // Homeroom teacher review (remarks + conduct + promotion per card)
-router.patch('/homeroom-review/upsert', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), invalidateResource('report-cards'), upsertHomeroomReview);
-router.patch('/:id/homeroom-review', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), invalidateResource('report-cards'), updateHomeroomReview);
+router.patch('/homeroom-review/upsert', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, invalidateResource('report-cards'), upsertHomeroomReview);
+router.patch('/:id/homeroom-review', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, invalidateResource('report-cards'), updateHomeroomReview);
 
 // Promotion status
-router.patch('/:id/promote', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), invalidateResource('report-cards'), setPromotionStatus);
+router.patch('/:id/promote', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, invalidateResource('report-cards'), setPromotionStatus);
 
 module.exports = router;

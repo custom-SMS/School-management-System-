@@ -2,6 +2,7 @@ const prisma = require('../prisma');
 const { getActiveAcademicYear } = require('../utils/academicYear');
 const { logActivity } = require('../middleware/auditLogger');
 const { hasAdminBranchAccess } = require('../utils/branchAuth');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // Create or update a timetable slot
 const createTimetableSlot = async (req, res) => {
@@ -57,13 +58,27 @@ const createTimetableSlot = async (req, res) => {
     const resolvedSemesterId = activeSemester?.id || null;
     // ─────────────────────────────────────────────────────────────────────────────
 
-    if (req.user.role === 'Admin') {
-      const targetClass = await prisma.class.findUnique({
-        where: { id: classId },
-        select: { branchId: true }
+    const targetClass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, branchId: true }
+    });
+    if (!targetClass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+    if (!hasAdminBranchAccess(req, targetClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Cannot assign schedule to a class in another branch.' });
+    }
+
+    if (id) {
+      const existingSlot = await prisma.timetable.findUnique({
+        where: { id },
+        include: { class: { select: { branchId: true } } }
       });
-      if (targetClass && req.branchFilter?.branchId && targetClass.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. Cannot assign schedule to a class in another branch.' });
+      if (!existingSlot) {
+        return res.status(404).json({ message: 'Timetable slot not found.' });
+      }
+      if (!hasAdminBranchAccess(req, existingSlot.class?.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Timetable slot belongs to another branch.' });
       }
     }
 
@@ -167,9 +182,7 @@ const createTimetableSlot = async (req, res) => {
 
     res.status(201).json(slot);
   } catch (error) {
-    res.status(500).json({
-      message: error.message
-    });
+    return sendSafeError(res, error);
   }
 };
 
@@ -242,7 +255,7 @@ const getTimetablesByClass = async (req, res) => {
     res.status(200).json(timetable);
   } catch (error) {
     console.error('Error fetching timetable:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -350,7 +363,7 @@ const getTeacherTimetable = async (req, res) => {
     });
   } catch (error) {
     console.error('Error in getTeacherTimetable:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -484,7 +497,7 @@ const getStudentTimetable = async (req, res) => {
     });
   } catch (error) {
     console.error('Error in getStudentTimetable:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -509,7 +522,7 @@ const deleteTimetableSlot = async (req, res) => {
     await logActivity(req.user._id, 'Delete Timetable Slot', id, 'Deleted schedule slot');
     res.status(200).json({ message: 'Slot deleted successfully.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

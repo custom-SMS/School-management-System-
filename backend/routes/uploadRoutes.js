@@ -3,6 +3,7 @@ const path = require('path');
 const { v2: cloudinary } = require('cloudinary');
 const router = express.Router();
 const upload = require('../middleware/upload');
+const { sendSafeError } = require('../utils/errorHandler');
 
 /**
  * @swagger
@@ -97,7 +98,11 @@ router.post('/', (req, res) => {
         url: result.secure_url,
       });
     } catch (uploadError) {
-      res.status(500).json({ message: uploadError.message || 'Cloudinary upload failed.' });
+      return sendSafeError(res, uploadError, {
+        status: 500,
+        context: 'uploadRoutes',
+        fallbackMessage: 'File upload failed.',
+      });
     }
   });
 });

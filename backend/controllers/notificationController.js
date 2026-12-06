@@ -1,6 +1,8 @@
 const prisma = require('../prisma');
 const { sendParentMessageEmail } = require('../utils/emailService');
 const { sendSms } = require('../utils/smsService');
+const { parsePagination } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // Helper to dispatch notification
 const sendNotification = async (userId, title, message, type = 'System') => {
@@ -214,7 +216,7 @@ const sendParentNotifications = async (req, res) => {
       emailError: firstEmailError || undefined,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -293,7 +295,7 @@ const sendStudentNotifications = async (req, res) => {
 
     res.status(201).json({ message: `Notification sent to ${studentRecipients.length} student account${studentRecipients.length === 1 ? '' : 's'}.`, recipients: studentRecipients.length });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -395,7 +397,7 @@ const sendBothNotifications = async (req, res) => {
 
     res.status(201).json({ message: `Notification sent to ${notificationData.length} user(s).`, recipients: notificationData.length });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -594,7 +596,7 @@ const getTeachersForStudent = async (req, res) => {
 
     res.status(200).json(Array.from(teacherMap.values()));
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -649,7 +651,7 @@ const sendParentToTeachers = async (req, res) => {
 
     res.status(201).json({ message: `Notification sent to ${recipients.length} teacher(s).`, recipients: recipients.length });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -693,7 +695,7 @@ const submitStudentRecordRequest = async (req, res) => {
 
     res.status(201).json({ message: 'Request submitted to the registrar/admin team.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -756,16 +758,18 @@ const broadcastNotification = async (req, res) => {
       recipients: recipients.length,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
 // System-wide or Branch notification feed.
 const getAllNotifications = async (req, res) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, parseInt(req.query.limit, 10) || 8);
-    const skip = (page - 1) * limit;
+    const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 8, maxLimit: 100 });
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const { page, limit, skip } = pagination;
 
     const adminBranchId = req.user.role === 'Admin' ? (req.user.branchId || req.branchFilter?.branchId) : null;
     const where = adminBranchId ? {
@@ -797,7 +801,7 @@ const getAllNotifications = async (req, res) => {
       totalPages: Math.ceil(total / limit) || 1,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -815,7 +819,7 @@ const getNotifications = async (req, res) => {
 
     res.status(200).json(notifications);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -835,7 +839,7 @@ const markAsRead = async (req, res) => {
     });
     res.status(200).json(notification);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -848,7 +852,7 @@ const markAllAsRead = async (req, res) => {
     });
     res.status(200).json({ message: 'All notifications marked as read.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -913,7 +917,7 @@ const sendSmsToParents = async (req, res) => {
     });
   } catch (error) {
     console.error('Error in sendSmsToParents:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

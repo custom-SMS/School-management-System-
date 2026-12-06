@@ -1,5 +1,6 @@
 const prisma = require('../prisma');
 const { logActivity } = require('../middleware/auditLogger');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // Create a subject
 const createSubject = async (req, res) => {
@@ -88,7 +89,7 @@ const createSubject = async (req, res) => {
     res.status(201).json(subject);
   } catch (error) {
     console.error('Error creating subject:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -171,7 +172,7 @@ const getSubjects = async (req, res) => {
     res.status(200).json(subjects);
   } catch (error) {
     console.error('Error fetching subjects:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -206,7 +207,7 @@ const deleteSubject = async (req, res) => {
 
     res.status(200).json({ message: 'Subject deleted successfully.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -285,7 +286,7 @@ const updateSubject = async (req, res) => {
 
     res.status(200).json(updatedSubject);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

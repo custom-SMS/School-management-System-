@@ -13,6 +13,7 @@
 
 const prisma = require('../prisma');
 const { logActivity } = require('../middleware/auditLogger');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -60,7 +61,7 @@ const getSemesters = async (req, res) => {
 
     res.status(200).json(semesters);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -76,7 +77,7 @@ const getActiveSemester = async (req, res) => {
     });
     res.status(200).json(active || null);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -103,7 +104,7 @@ const seedSemesters = async (req, res) => {
 
     res.status(200).json({ message: `Semesters ready for ${year.year}.`, semesters });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -157,7 +158,7 @@ const setActiveSemester = async (req, res) => {
       semester: updated,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -196,7 +197,7 @@ const updateSemester = async (req, res) => {
 
     res.status(200).json(updated);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

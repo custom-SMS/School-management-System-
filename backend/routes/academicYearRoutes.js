@@ -18,7 +18,7 @@ const {
   getEnrolledStudents
 } = require('../controllers/academicYearController');
 
-const { verifyToken, checkPermission } = require('../middleware/authMiddleware');
+const { verifyToken, checkRole, checkPermission } = require('../middleware/authMiddleware');
 
 /**
  * @swagger
@@ -192,8 +192,8 @@ router.get('/active', getActiveAcademicYear);
 router.post('/confirm-historical-edit', verifyToken, checkPermission('manage_academic_year'), confirmHistoricalEdit);
 
 // Year-end operations (SuperAdmin only)
-router.get('/:id/enrolled-students', verifyToken, checkPermission('manage_academic_year'), getEnrolledStudents);
-router.post('/:id/archive-report-cards', verifyToken, checkPermission('manage_academic_year'), archiveReportCards);
-router.post('/:id/promote-students', verifyToken, checkPermission('manage_academic_year'), promoteStudentsBulk);
+router.get('/:id/enrolled-students', verifyToken, checkRole(['SuperAdmin']), checkPermission('manage_academic_year'), getEnrolledStudents);
+router.post('/:id/archive-report-cards', verifyToken, checkRole(['SuperAdmin']), checkPermission('manage_academic_year'), archiveReportCards);
+router.post('/:id/promote-students', verifyToken, checkRole(['SuperAdmin']), checkPermission('manage_academic_year'), promoteStudentsBulk);
 
 module.exports = router;

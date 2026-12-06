@@ -96,6 +96,11 @@ const matchesWhere = (row, where = {}, tableName = '') => {
       if (!ay || !matchesWhere(ay, cond, 'academicYear')) return false;
       continue;
     }
+    if (key === 'student' && (tableName === 'reportCard' || tableName === 'grade' || tableName === 'attendanceRecord' || tableName === 'enrollment')) {
+      const stu = store.students.find((s) => s.id === row.studentId);
+      if (!stu || !matchesWhere(stu, cond, 'student')) return false;
+      continue;
+    }
     if (!matchesScalar(row[key], cond)) return false;
   }
   return true;
@@ -176,6 +181,15 @@ const mockPrisma = {
   semester: {
     findFirst: jest.fn(async ({ where } = {}) => store.semesters.find((s) => matchesWhere(s, where, 'semester')) || null),
     findUnique: jest.fn(async ({ where }) => store.semesters.find((s) => s.id === where.id) || null),
+    findMany: jest.fn(async ({ where } = {}) => store.semesters.filter((s) => matchesWhere(s, where, 'semester'))),
+  },
+  rolePermission: {
+    findUnique: jest.fn(async ({ where }) => {
+      const rp = where?.role_permission;
+      if (!rp) return null;
+      if (rp.role === 'Admin') return { id: `rp-${rp.permission}`, role: rp.role, permission: rp.permission };
+      return null;
+    }),
   },
   gradingStructure: {
     findFirst: jest.fn(async ({ where } = {}) => store.gradingStructures.find((g) => matchesWhere(g, where, 'gradingStructure')) || null),
@@ -325,6 +339,13 @@ const mockPrisma = {
     }),
   },
   enrollment: {
+    findFirst: jest.fn(async ({ where, include } = {}) => {
+      const found = store.enrollments.find((e) => matchesWhere(e, where, 'enrollment'));
+      if (!found) return null;
+      const out = { ...found };
+      if (include?.section) out.section = found.sectionId ? store.sections.find((s) => s.id === found.sectionId) || null : null;
+      return out;
+    }),
     findMany: jest.fn(async ({ where } = {}) => {
       return store.enrollments
         .filter((e) => matchesWhere(e, where, 'enrollment'))
@@ -332,6 +353,11 @@ const mockPrisma = {
           ...e,
           section: e.sectionId ? store.sections.find((s) => s.id === e.sectionId) || null : null,
         }));
+    }),
+    create: jest.fn(async ({ data }) => {
+      const created = { id: randomUUID(), ...data };
+      store.enrollments.push(created);
+      return { ...created };
     }),
     updateMany: jest.fn(async ({ where, data }) => {
       let count = 0;
@@ -535,6 +561,16 @@ const mockPrisma = {
       Object.assign(g, data, { updatedAt: new Date() });
       return { ...g };
     }),
+    updateMany: jest.fn(async ({ where, data }) => {
+      let count = 0;
+      store.grades.forEach((g) => {
+        if (matchesWhere(g, where, 'grade')) {
+          Object.assign(g, data);
+          count += 1;
+        }
+      });
+      return { count };
+    }),
     deleteMany: jest.fn(async ({ where }) => {
       const before = store.grades.length;
       store.grades = store.grades.filter((g) => !matchesWhere(g, where, 'grade'));
@@ -542,12 +578,61 @@ const mockPrisma = {
     }),
   },
   reportCard: {
-    findUnique: jest.fn(async ({ where }) => {
-      const k = where.studentId_academicYearId_semesterId;
-      if (!k) return null;
-      return store.reportCards.find((r) => r.studentId === k.studentId && r.academicYearId === k.academicYearId && r.semesterId === k.semesterId) || null;
+    findUnique: jest.fn(async ({ where, include, select }) => {
+      let rc = null;
+      if (where.id) {
+        rc = store.reportCards.find((r) => r.id === where.id) || null;
+      } else if (where.studentId_academicYearId_semesterId) {
+        const k = where.studentId_academicYearId_semesterId;
+        rc = store.reportCards.find((r) => r.studentId === k.studentId && r.academicYearId === k.academicYearId && r.semesterId === k.semesterId) || null;
+      }
+      if (!rc) return null;
+      const out = { ...rc };
+      if (include?.student || select?.student) {
+        out.student = hydrateStudent(store.students.find((s) => s.id === rc.studentId), { classes: true });
+      }
+      return out;
     }),
-    findMany: jest.fn(async ({ where } = {}) => store.reportCards.filter((r) => matchesWhere(r, where, 'reportCard'))),
+    findFirst: jest.fn(async ({ where } = {}) => store.reportCards.find((r) => matchesWhere(r, where, 'reportCard')) || null),
+    findMany: jest.fn(async ({ where, select } = {}) => {
+      return store.reportCards
+        .filter((r) => matchesWhere(r, where, 'reportCard'))
+        .map((r) => {
+          const out = { ...r };
+          if (select?.student) {
+            out.student = store.students.find((s) => s.id === r.studentId) || null;
+          }
+          return out;
+        });
+    }),
+    count: jest.fn(async ({ where } = {}) => store.reportCards.filter((r) => matchesWhere(r, where, 'reportCard')).length),
+    create: jest.fn(async ({ data }) => {
+      const created = { id: randomUUID(), published: false, workflowStatus: 'Draft', ...data };
+      store.reportCards.push(created);
+      return { ...created };
+    }),
+    createMany: jest.fn(async ({ data = [] }) => {
+      data.forEach((item) => {
+        store.reportCards.push({ id: randomUUID(), published: false, workflowStatus: 'Draft', ...item });
+      });
+      return { count: data.length };
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const rc = store.reportCards.find((r) => r.id === where.id || (where.studentId_academicYearId_semesterId && r.studentId === where.studentId_academicYearId_semesterId.studentId && r.academicYearId === where.studentId_academicYearId_semesterId.academicYearId && r.semesterId === where.studentId_academicYearId_semesterId.semesterId));
+      if (!rc) throw new Error('ReportCard not found');
+      Object.assign(rc, data);
+      return { ...rc };
+    }),
+    updateMany: jest.fn(async ({ where, data }) => {
+      let count = 0;
+      store.reportCards.forEach((r) => {
+        if (matchesWhere(r, where, 'reportCard')) {
+          Object.assign(r, data);
+          count += 1;
+        }
+      });
+      return { count };
+    }),
     upsert: jest.fn(async ({ where, update, create }) => {
       const k = where.studentId_academicYearId_semesterId;
       let rc = store.reportCards.find((r) => r.studentId === k.studentId && r.academicYearId === k.academicYearId && r.semesterId === k.semesterId);
@@ -571,6 +656,18 @@ const mockPrisma = {
       const out = { ...slot };
       if (include?.class) out.class = store.classes.find((c) => c.id === slot.classId) || null;
       return out;
+    }),
+    findFirst: jest.fn(async ({ where } = {}) => store.timetables.find((t) => matchesWhere(t, where, 'timetable')) || null),
+    create: jest.fn(async ({ data }) => {
+      const created = { id: randomUUID(), ...data };
+      store.timetables.push(created);
+      return { ...created };
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const slot = store.timetables.find((t) => t.id === where.id);
+      if (!slot) throw new Error('Timetable not found');
+      Object.assign(slot, data);
+      return { ...slot };
     }),
     delete: jest.fn(async ({ where }) => {
       const idx = store.timetables.findIndex((t) => t.id === where.id);
@@ -823,7 +920,32 @@ function resetSeedData() {
   store.grades = [
     { id: 'grd-b3-init', studentId: IDS.b3Student, classId: IDS.b3Class, subject: 'Physics', percentage: 80, total: 80, academicYearId: IDS.activeYear, semesterId: IDS.sem1, submissionStatus: 'Draft' },
   ];
-  store.reportCards = [];
+  store.reportCards = [
+    {
+      id: 'rc-b1-1',
+      studentId: IDS.b1Student,
+      academicYearId: IDS.activeYear,
+      semesterId: IDS.sem1,
+      grade: 'Grade 10',
+      averageScore: 85,
+      attendancePercentage: 100,
+      status: 'Pass',
+      published: false,
+      workflowStatus: 'Draft',
+    },
+    {
+      id: 'rc-b3-1',
+      studentId: IDS.b3Student,
+      academicYearId: IDS.activeYear,
+      semesterId: IDS.sem1,
+      grade: 'Grade 10',
+      averageScore: 80,
+      attendancePercentage: 100,
+      status: 'Pass',
+      published: false,
+      workflowStatus: 'Draft',
+    },
+  ];
   store.attendances = [];
   store.attendanceRecords = [];
   store.auditLogs = [];
@@ -1478,6 +1600,116 @@ describe('F-02 Cross-Branch Academic Record Authorization', () => {
       }
 
       expect(snapshotStore()).toBe(before);
+    });
+  });
+
+  // ── Test 11: Report Cards, Attendance Register, Timetables, Student Promotion, Year-End ──
+  describe('Test 11: Extended Academic Record Endpoints Cross-Branch Authorization', () => {
+    it('blocks Branch 1 BranchAdmin from tampering with or reading Branch 3 report cards, attendance register, timetable updates, promotions, and year-end ops', async () => {
+      const before = snapshotStore();
+
+      const deniedRequests = [
+        request(app).post('/api/report-cards/submit-to-admin').set('Cookie', [branch1Cookie]).send({ reportCardIds: ['rc-b3-1'] }),
+        request(app).patch('/api/report-cards/rc-b3-1/publish').set('Cookie', [branch1Cookie]).send({ published: true }),
+        request(app).patch('/api/report-cards/rc-b3-1/comments').set('Cookie', [branch1Cookie]).send({ comments: 'Tampered' }),
+        request(app).patch('/api/report-cards/rc-b3-1/homeroom-review').set('Cookie', [branch1Cookie]).send({ conductGrade: 'F', promotionStatus: 'Not Promoted' }),
+        request(app).patch('/api/report-cards/homeroom-review/upsert').set('Cookie', [branch1Cookie]).send({ studentId: IDS.b3Student, academicYearId: IDS.activeYear, semesterId: IDS.sem1, conductGrade: 'F' }),
+        request(app).patch('/api/report-cards/rc-b3-1/promote').set('Cookie', [branch1Cookie]).send({ promotionStatus: 'Not Promoted' }),
+        request(app).put(`/api/report-cards/full/${IDS.b3Student}/${IDS.activeYear}`).set('Cookie', [branch1Cookie]).send({ promotionStatus: 'Not Promoted', published: true }),
+        request(app).get(`/api/report-cards/${IDS.b3Student}/${IDS.activeYear}?semesterId=${IDS.sem1}`).set('Cookie', [branch1Cookie]),
+        request(app).get(`/api/report-cards/class/${IDS.b3Class}/${IDS.activeYear}?semesterId=${IDS.sem1}`).set('Cookie', [branch1Cookie]),
+        request(app).get(`/api/report-cards/full/${IDS.b3Student}/${IDS.activeYear}`).set('Cookie', [branch1Cookie]),
+        request(app).get(`/api/classroom/attendance/register?classId=${IDS.b3Class}&startDate=2026-12-01&endDate=2026-12-06`).set('Cookie', [branch1Cookie]),
+        request(app).post('/api/timetables').set('Cookie', [branch1Cookie]).send({
+          id: IDS.b3Timetable,
+          academicYearId: IDS.activeYear,
+          classId: IDS.b1Class,
+          subjectId: IDS.b1Subject,
+          dayOfWeek: 'Tuesday',
+          startTime: '09:00',
+          endTime: '10:00',
+        }),
+        request(app).post('/api/assignments').set('Cookie', [branch1Cookie]).send({
+          teacherId: IDS.b1Teacher,
+          classId: IDS.b1Class,
+          subjectId: IDS.b3Subject,
+          assignmentType: 'SubjectTeacher',
+        }),
+        request(app).post('/api/students/promote').set('Cookie', [branch1Cookie]).send({
+          studentId: IDS.b3Student,
+          nextGrade: 'Grade 11',
+          nextAcademicYearId: IDS.archivedYear,
+        }),
+        request(app).post('/api/students/promote').set('Cookie', [branch1Cookie]).send({
+          studentId: IDS.b1Student,
+          nextGrade: 'Grade 11',
+          nextAcademicYearId: IDS.archivedYear,
+          sectionId: IDS.b3Section,
+        }),
+        request(app).post(`/api/academic-years/${IDS.activeYear}/archive-report-cards`).set('Cookie', [branch1Cookie]),
+        request(app).post(`/api/academic-years/${IDS.activeYear}/promote-students`).set('Cookie', [branch1Cookie]).send({
+          sourceAcademicYearId: IDS.archivedYear,
+        }),
+      ];
+
+      const responses = await Promise.all(deniedRequests);
+      responses.forEach((res) => {
+        expect(res.statusCode).toBe(403);
+      });
+
+      expect(snapshotStore()).toBe(before);
+    });
+
+    it('scopes bulk report-card compile, publish, and unpublish to the BranchAdmin branch without touching Branch 3', async () => {
+      const compileRes = await request(app)
+        .post('/api/report-cards/compile')
+        .set('Cookie', [branch1Cookie])
+        .send({ academicYearId: IDS.activeYear, semesterId: IDS.sem1 });
+      expect(compileRes.statusCode).toBe(200);
+
+      const publishRes = await request(app)
+        .post('/api/report-cards/publish')
+        .set('Cookie', [branch1Cookie])
+        .send({ academicYearId: IDS.activeYear, semesterId: IDS.sem1 });
+      expect(publishRes.statusCode).toBe(200);
+
+      const b1Card = store.reportCards.find((r) => r.id === 'rc-b1-1');
+      const b3Card = store.reportCards.find((r) => r.id === 'rc-b3-1');
+      expect(b1Card.published).toBe(true);
+      expect(b3Card.published).toBe(false);
+      expect(b3Card.workflowStatus).toBe('Draft');
+
+      const unpublishRes = await request(app)
+        .post('/api/report-cards/unpublish')
+        .set('Cookie', [branch1Cookie])
+        .send({ academicYearId: IDS.activeYear, semesterId: IDS.sem1 });
+      expect(unpublishRes.statusCode).toBe(200);
+      expect(b1Card.published).toBe(false);
+      expect(b3Card.published).toBe(false);
+    });
+
+    it('allows Branch 1 BranchAdmin to manage Branch 1 report cards while denying unscoped admins (403)', async () => {
+      const okUpdate = await request(app)
+        .patch('/api/report-cards/rc-b1-1/comments')
+        .set('Cookie', [branch1Cookie])
+        .send({ comments: 'Great progress' });
+      expect(okUpdate.statusCode).toBe(200);
+
+      const deniedNoBranch = await request(app)
+        .post('/api/report-cards/publish')
+        .set('Cookie', [missingBranchAdminCookie])
+        .send({ academicYearId: IDS.activeYear, semesterId: IDS.sem1 });
+      expect(deniedNoBranch.statusCode).toBe(403);
+
+      const deniedStudentPromoteNoBranch = await request(app)
+        .post('/api/students/promote')
+        .set('Cookie', [missingBranchAdminCookie])
+        .send({
+          studentId: IDS.b1Student,
+          nextGrade: 'Grade 11',
+          nextAcademicYearId: IDS.archivedYear,
+        });
+      expect(deniedStudentPromoteNoBranch.statusCode).toBe(403);
     });
   });
 });

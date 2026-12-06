@@ -89,7 +89,7 @@ globalCacheMiddleware, getStudentPerformance);
  *       201:
  *         description: Student registered
  */
-router.post('/', verifyTokenOptional, injectBranchFilter, sensitiveLimiter, registerStudent);
+router.post('/', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), checkPermission('student_registration'), injectBranchFilter, sensitiveLimiter, registerStudent);
 
 // Manage grade fee rules
 /**

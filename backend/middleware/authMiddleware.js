@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../prisma');
+const { validateActiveSession, isDbConnectionError } = require('../utils/sessionRevocation');
 
 // ─── verifyToken ──────────────────────────────────────────────────────────────
 const attachAcademicYearContext = (req, res, next) => {
@@ -24,26 +25,46 @@ const getTokenFromReq = (req) => {
   return null;
 };
 
-const verifyToken = (req, res, next) => {
+const isJwtError = (err) =>
+  err?.name === 'JsonWebTokenError' ||
+  err?.name === 'TokenExpiredError' ||
+  err?.name === 'NotBeforeError';
+
+const verifyToken = async (req, res, next) => {
   const token = getTokenFromReq(req);
-  
+
   if (!token) {
     return res.status(401).json({ message: 'Access Denied. No valid token provided.' });
   }
   try {
     const verified = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
+    const sessionCheck = await validateActiveSession({ token, decoded: verified });
+    if (!sessionCheck.valid) {
+      return res.status(401).json({ message: 'Session has been revoked or expired. Please log in again.' });
+    }
     req.user = verified; // { _id, role, scopeType, schoolId, branchId, levelId }
     attachAcademicYearContext(req, res, next);
   } catch (err) {
-    res.status(401).json({ message: 'Invalid or Expired Token' });
+    if (isJwtError(err)) {
+      return res.status(401).json({ message: 'Invalid or Expired Token' });
+    }
+    if (isDbConnectionError(err)) {
+      return res.status(503).json({ message: 'Service temporarily unavailable. Please try again shortly.' });
+    }
+    console.error('[auth verifyToken error]', err?.message || err);
+    return res.status(401).json({ message: 'Invalid or Expired Token' });
   }
 };
 
-const verifyTokenOptional = (req, res, next) => {
+const verifyTokenOptional = async (req, res, next) => {
   const token = getTokenFromReq(req);
   if (!token) return next();
   try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
+    const verified = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
+    const sessionCheck = await validateActiveSession({ token, decoded: verified });
+    if (sessionCheck.valid) {
+      req.user = verified;
+    }
   } catch (err) {}
   if (!req.user) return next();
   attachAcademicYearContext(req, res, next);

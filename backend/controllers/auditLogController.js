@@ -1,16 +1,29 @@
 const prisma = require('../prisma');
+const { parsePagination } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // @desc    Get all audit logs (paginated, filterable)
 // @route   GET /api/audit-logs
 // @access  SuperAdmin, Admin
 const getAuditLogs = async (req, res) => {
   try {
-    const { userId, action, page = 1, limit = 8 } = req.query;
-    const skip = (Number(page) - 1) * Number(limit);
+    const { userId, action } = req.query;
+    const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 8 });
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
 
+    if (userId !== undefined && typeof userId !== 'string') {
+      return res.status(400).json({ message: 'Invalid userId filter.' });
+    }
+    if (action !== undefined && typeof action !== 'string') {
+      return res.status(400).json({ message: 'Invalid action filter.' });
+    }
+
+    const { page, limit, skip } = pagination;
     const where = {};
-    if (userId) where.userId = userId;
-    if (action) where.action = { contains: action, mode: 'insensitive' };
+    if (userId && userId.trim()) where.userId = userId.trim();
+    if (action && action.trim()) where.action = { contains: action.trim(), mode: 'insensitive' };
 
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({
@@ -20,7 +33,7 @@ const getAuditLogs = async (req, res) => {
         },
         orderBy: { timestamp: 'desc' },
         skip,
-        take: Number(limit)
+        take: limit
       }),
       prisma.auditLog.count({ where })
     ]);
@@ -28,11 +41,11 @@ const getAuditLogs = async (req, res) => {
     res.status(200).json({
       logs,
       total,
-      page: Number(page),
-      totalPages: Math.ceil(total / Number(limit))
+      page,
+      totalPages: Math.ceil(total / limit)
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, { context: 'getAuditLogs' });
   }
 };
 

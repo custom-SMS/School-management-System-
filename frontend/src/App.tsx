@@ -12,6 +12,7 @@ import PWAInstallPrompt from "./components/PWAInstallPrompt";
 
 // General
 import Login from "./pages/Login";
+import ActivateAccount from "./pages/ActivateAccount";
 import Dashboard from "./pages/Dashboard";
 import RegistrationGuard from "./components/RegistrationGuard";
 import BiyyafWebsite from "./pages/public/BiyyafWebsite";
@@ -118,6 +119,7 @@ function App() {
             />
             <Routes>
               <Route path="/login" element={<Login />} />
+              <Route path="/activate-account" element={<ActivateAccount />} />
               <Route path="/" element={<BiyyafWebsite />} />
               <Route
                 path="/parent-portal"

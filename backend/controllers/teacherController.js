@@ -4,6 +4,7 @@ const crypto = require('crypto');
 
 const { sendTeacherCredentialsEmail } = require('../utils/emailService');
 const { registerTeacherSchema, updateTeacherSchema } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const generateTeacherId = async (tx = prisma) => {
   // Derive the next ID from the highest existing teacherId rather than count(),
@@ -149,7 +150,7 @@ const registerTeacher = async (req, res) => {
         });
     }
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -181,7 +182,7 @@ const getTeachers = async (req, res) => {
 
     res.json(responseTeachers);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -274,7 +275,7 @@ const updateTeacher = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -328,7 +329,7 @@ const deleteTeacher = async (req, res) => {
 
     res.status(200).json({ message: 'Teacher deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

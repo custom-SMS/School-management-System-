@@ -1,5 +1,6 @@
 const prisma = require('../prisma');
 const { logActivity } = require('../middleware/auditLogger');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // Default values for each settings category. Stored values are merged over these so
 // new fields added later automatically get a sensible default.
@@ -51,7 +52,7 @@ const getSettings = async (req, res) => {
 
     res.status(200).json(result);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -97,7 +98,7 @@ const updateSettings = async (req, res) => {
 
     res.status(200).json({ message: 'Settings saved successfully.', settings: result });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -125,7 +126,7 @@ const getPublicSettings = async (req, res) => {
 
     res.status(200).json(result);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

@@ -4,6 +4,7 @@ const { isRegistrationOpen } = require('../utils/academicYear');
 const { seedSemestersForYear } = require('./semesterController');
 const { generateEditToken } = require('../middleware/historicalEditProtection');
 const { getNextGrade, isTerminalGrade } = require('../utils/gradeOrder');
+const { sendSafeError, isPrismaOrInternalError, containsSensitiveLeak } = require('../utils/errorHandler');
 
 // Validate a registration window pair. Returns an error string or null.
 const validateWindow = (start, end) => {
@@ -54,7 +55,7 @@ const createAcademicYear = async (req, res) => {
     });
     res.status(201).json(withSemesters);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -72,7 +73,7 @@ const getAcademicYears = async (req, res) => {
     }));
     res.status(200).json(withComputed);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -110,7 +111,7 @@ const setActiveAcademicYear = async (req, res) => {
 
     res.status(200).json({ message: `Academic year ${target.year} set as active.` });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -244,8 +245,7 @@ const cloneAcademicYearStructure = async (req, res) => {
       `Copied reusable structure from ${sourceYear.year} to ${targetYear.year}: ${JSON.stringify(result)}`);
     res.status(200).json({ message: 'Academic-year structure prepared successfully.', ...result });
   } catch (error) {
-    console.error('Clone academic year structure error:', error);
-    res.status(500).json({ message: error.message, details: error.stack });
+    return sendSafeError(res, error, { context: 'cloneAcademicYearStructure' });
   }
 };
 
@@ -286,7 +286,7 @@ const updateRegistrationPeriod = async (req, res) => {
 
     res.status(200).json({ ...updated, registrationOpen: isRegistrationOpen(updated) });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -315,7 +315,7 @@ const confirmHistoricalEdit = async (req, res) => {
 
     res.json({ editToken });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -336,7 +336,7 @@ const getActiveAcademicYear = async (req, res) => {
       registrationOpen: isRegistrationOpen(activeYear)
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -368,7 +368,7 @@ const archiveReportCards = async (req, res) => {
       archivedCount: result.count
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -518,7 +518,12 @@ const promoteStudentsBulk = async (req, res) => {
         promoted++;
 
       } catch (err) {
-        errors.push({ studentId: student.studentId, error: err.message });
+        console.error('[bulkPromoteStudents] student promotion error:', student.studentId, err);
+        const safeErr =
+          !isPrismaOrInternalError(err) && !containsSensitiveLeak(err?.message)
+            ? err.message
+            : 'Failed to process student promotion.';
+        errors.push({ studentId: student.studentId, error: safeErr });
       }
     }
 
@@ -540,7 +545,7 @@ const promoteStudentsBulk = async (req, res) => {
       targetYear: targetYear.year
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -583,7 +588,7 @@ const getEnrolledStudents = async (req, res) => {
 
     res.json(result);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

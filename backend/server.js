@@ -9,9 +9,18 @@ const swaggerSpec = require('./config/swagger');
 
 //const { globalCacheMiddleware } = require('./middleware/globalCacheMiddleware');
 const { apiLimiter } = require('./middleware/rateLimiter');
+const {
+  responseSanitizerMiddleware,
+  globalErrorHandler,
+  sendSafeError,
+} = require('./utils/errorHandler');
 
 const app = express();
-app.set('trust proxy', 1);
+const rawTrustProxy = process.env.TRUST_PROXY;
+const trustProxy = rawTrustProxy !== undefined && rawTrustProxy !== ''
+  ? (/^\d+$/.test(rawTrustProxy.trim()) ? Number(rawTrustProxy.trim()) : rawTrustProxy.trim())
+  : 1;
+app.set('trust proxy', trustProxy);
 const PORT = process.env.PORT || 5000;
 
 // Allowed frontend origins (must be explicit when credentials are enabled — '*' is not allowed)
@@ -46,6 +55,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(cookieParser());
+app.use(responseSanitizerMiddleware);
 
 // Global rate limiter — 100 requests per minute per user (or IP when unauthenticated)
 app.use('/api', apiLimiter);
@@ -119,7 +129,11 @@ app.get('/api/health', async (req, res) => {
       timestamp: new Date().toISOString()
     });
   } catch (err) {
-    res.status(503).json({ status: 'error', message: err.message });
+    return sendSafeError(res, err, {
+      status: 503,
+      context: 'GET /api/health',
+      fallbackMessage: 'Service temporarily unavailable. Please try again shortly.',
+    });
   }
 });
 
@@ -129,7 +143,10 @@ app.get('/api/warm', async (req, res) => {
     await prisma.$queryRaw`SELECT 1`;
     res.status(200).json({ status: 'warmed', timestamp: new Date().toISOString() });
   } catch (err) {
-    res.status(500).json({ status: 'error', message: err.message });
+    return sendSafeError(res, err, {
+      status: 500,
+      context: 'GET /api/warm',
+    });
   }
 });
 
@@ -140,15 +157,7 @@ app.get('/', (req, res) => {
 // Global error handler — must be last middleware.
 // Catches any unhandled errors from route handlers and prevents raw Prisma errors
 // (which contain DB hostnames, file paths, stack traces) from reaching the client.
-app.use((err, req, res, next) => {
-  console.error('[unhandled error]', err?.message || err);
-  const isDbDown = err?.message?.includes("Can't reach database") || err?.code === 'P1001';
-  if (isDbDown) {
-    return res.status(503).json({ message: 'Service temporarily unavailable. Please try again shortly.' });
-  }
-  if (res.headersSent) return next(err);
-  res.status(500).json({ message: 'An unexpected error occurred. Please try again.' });
-});
+app.use(globalErrorHandler);
 
 // Start server only when executed directly (not when required by tests)
 if (require.main === module) {

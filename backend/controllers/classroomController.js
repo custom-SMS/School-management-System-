@@ -13,12 +13,13 @@ const {
 
 const { ensureHomeroomAssignmentAllowed, resolveClassHomeroomTeacherId } = require('../utils/homeroomGuard');
 const { getAdminBranchScope, isBranchScopedAdmin, hasAdminBranchAccess, validateStudentsForClass } = require('../utils/branchAuth');
-const { createClassSchema, updateClassSchema, saveGradesSchema, recordAttendanceSchema } = require('../utils/validation');
+const { createClassSchema, updateClassSchema, saveGradesSchema, recordAttendanceSchema, parsePagination } = require('../utils/validation');
 const { checkHistoricalAccess } = require('../utils/historicalCorrection');
 const { compileClassReportCards } = require('./reportCardController');
 const { GRADE_ORDER } = require('../utils/gradeOrder');
 
 const { getActiveAcademicYear } = require('../utils/academicYear');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const getSelectedYear = async (req, branchId = null) => {
   if (req?.selectedAcademicYear) return req.selectedAcademicYear;
@@ -364,7 +365,7 @@ const getClassroomOptions = async (req, res) => {
 
     res.status(200).json(payload);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -546,8 +547,7 @@ const recordAttendance = async (req, res) => {
       attendance: getAttendanceResponse(attendance)
     });
   } catch (error) {
-    console.error('Attendance Error:', error);
-    res.status(400).json({ message: error.message });
+    return sendSafeError(res, error, { context: 'recordAttendance' });
   }
 };
 
@@ -557,11 +557,6 @@ const getAttendanceRegister = async (req, res) => {
 
     if (!classId || !startDate || !endDate) {
       return res.status(400).json({ message: 'classId, startDate, and endDate are required.' });
-    }
-
-    const authorization = await ensureTeacherAuthorization(req, classId);
-    if (!authorization.ok) {
-      return res.status(authorization.status).json({ message: authorization.message });
     }
 
     const start = new Date(startDate);
@@ -592,6 +587,15 @@ const getAttendanceRegister = async (req, res) => {
 
     if (!targetClass) {
       return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, targetClass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
+    const authorization = await ensureTeacherAuthorization(req, classId);
+    if (!authorization.ok) {
+      return res.status(authorization.status).json({ message: authorization.message });
     }
 
     const dates = [];
@@ -677,7 +681,7 @@ const getAttendanceRegister = async (req, res) => {
     });
   } catch (error) {
     console.error('Attendance Register Error:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -686,9 +690,11 @@ const getAttendanceRegister = async (req, res) => {
 // @access  Private (Admin/SuperAdmin)
 const getAttendanceSessions = async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
-    const skip = (page - 1) * limit;
+    const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 10 });
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const { page, limit, skip } = pagination;
     const { className, status } = req.query;
 
     // Build where clause with filters
@@ -751,7 +757,7 @@ const getAttendanceSessions = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -779,7 +785,7 @@ const unlockAttendance = async (req, res) => {
     if (error.code === 'P2025') {
       return res.status(404).json({ message: 'Attendance session not found.' });
     }
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1068,7 +1074,7 @@ const saveGrades = async (req, res) => {
 
     res.status(200).json({ message: submitToHomeroom ? 'Grades submitted to homeroom teacher successfully' : 'Grades saved successfully', results });
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    return sendSafeError(res, error, { context: 'saveGrades' });
   }
 };
 
@@ -1168,7 +1174,7 @@ const getSubmittedGradesForHomeroom = async (req, res) => {
 
     res.status(200).json(shaped);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1232,7 +1238,7 @@ const approveGrades = async (req, res) => {
 
     res.status(200).json({ message: `Successfully approved ${gradeIds.length} grades` });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1310,7 +1316,7 @@ const setGradingStructure = async (req, res) => {
       finalMaxMarks: structure.finalMaxMarks,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1375,7 +1381,7 @@ const getGradingStructure = async (req, res) => {
       finalMaxMarks: structure?.finalMaxMarks ?? 100,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1472,7 +1478,7 @@ const getGrades = async (req, res) => {
 
     res.status(200).json(responseGrades);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1537,7 +1543,7 @@ const getStudentGrades = async (req, res) => {
 
     res.status(200).json(responseGrades);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1712,7 +1718,7 @@ const createClass = async (req, res) => {
 
     res.status(201).json(newClass);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1817,7 +1823,7 @@ const getClasses = async (req, res) => {
 
     res.status(200).json(responseClasses);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1899,7 +1905,7 @@ const updateClass = async (req, res) => {
 
     res.status(200).json(updatedClass);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1963,7 +1969,7 @@ const deleteClass = async (req, res) => {
 
     res.status(200).json({ message: 'Class deleted successfully.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2074,7 +2080,7 @@ const forceDeleteClass = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2154,7 +2160,7 @@ const createSection = async (req, res) => {
 
     res.status(201).json(section);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2209,7 +2215,7 @@ const getSectionsByClass = async (req, res) => {
 
     res.status(200).json(responseSections);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2250,7 +2256,7 @@ const getSectionById = async (req, res) => {
       } : null
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2407,7 +2413,7 @@ const updateSection = async (req, res) => {
 
     res.status(200).json(updatedSection);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2454,7 +2460,7 @@ const deleteSection = async (req, res) => {
 
     res.status(200).json({ message: 'Section deleted successfully.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2552,7 +2558,7 @@ const getSectionStudents = async (req, res) => {
       })
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2688,7 +2694,7 @@ const assignStudentsToSection = async (req, res) => {
       assignedCount: uniqueStudentIds.length
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2774,7 +2780,7 @@ const addSubjectToClass = async (req, res) => {
 
     res.status(201).json(classSubject);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2820,7 +2826,7 @@ const removeSubjectFromClass = async (req, res) => {
 
     res.status(200).json({ message: 'Subject removed from class successfully.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2842,7 +2848,7 @@ const getClassSubjects = async (req, res) => {
 
     res.status(200).json(classSubjects);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2922,7 +2928,7 @@ const updateClassSubjectTeacher = async (req, res) => {
 
     res.status(200).json(updated);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

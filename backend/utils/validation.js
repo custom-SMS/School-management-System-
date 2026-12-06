@@ -70,6 +70,11 @@ const loginSchema = z.object({
   path: ['identifier'],
 });
 
+const activateAccountSchema = z.object({
+  token: z.string().min(32, 'Invalid activation token').max(256, 'Invalid activation token'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128, 'Password is too long'),
+});
+
 // Teacher schemas
 const registerTeacherSchema = z.object({
   name: nameSchema,
@@ -234,6 +239,56 @@ const validateParams = (schema) => (req, res, next) => {
   }
 };
 
+const parsePositiveIntParam = (rawValue, defaultValue) => {
+  if (rawValue === undefined || rawValue === null || rawValue === '') {
+    return { value: defaultValue };
+  }
+  if (typeof rawValue === 'number') {
+    if (!Number.isInteger(rawValue) || rawValue < 1) {
+      return { error: 'Must be a positive integer.' };
+    }
+    return { value: rawValue };
+  }
+  if (typeof rawValue !== 'string') {
+    return { error: 'Must be a positive integer.' };
+  }
+  const trimmed = rawValue.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { error: 'Must be a positive integer.' };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { error: 'Must be a positive integer.' };
+  }
+  return { value: parsed };
+};
+
+/**
+ * Validate and parse pagination query params before hitting Prisma.
+ * Rejects non-numeric, zero, or negative page/limit values cleanly.
+ */
+const parsePagination = (query = {}, { defaultPage = 1, defaultLimit = 20, maxLimit = 200 } = {}) => {
+  const pageResult = parsePositiveIntParam(query.page, defaultPage);
+  if (pageResult.error) {
+    return { error: 'Invalid pagination parameter: page must be a positive integer.' };
+  }
+
+  const limitResult = parsePositiveIntParam(query.limit, defaultLimit);
+  if (limitResult.error) {
+    return { error: 'Invalid pagination parameter: limit must be a positive integer.' };
+  }
+
+  const page = pageResult.value;
+  const limit = Math.min(limitResult.value, maxLimit);
+  return {
+    page,
+    limit,
+    skip: (page - 1) * limit,
+  };
+};
+
+const isNonEmptyString = (val) => typeof val === 'string' && val.trim().length > 0;
+
 module.exports = {
   // Schemas
   emailSchema,
@@ -247,6 +302,7 @@ module.exports = {
   gradeSchema,
   subjectSchema,
   loginSchema,
+  activateAccountSchema,
   registerTeacherSchema,
   updateTeacherSchema,
   createStudentSchema,
@@ -257,8 +313,10 @@ module.exports = {
   saveGradesSchema,
   recordAttendanceSchema,
   createFeeSchema,
-  // Middleware
+  // Middleware & helpers
   validateBody,
   validateQuery,
   validateParams,
+  parsePagination,
+  isNonEmptyString,
 };

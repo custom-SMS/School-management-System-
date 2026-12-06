@@ -1,5 +1,8 @@
 const prisma = require('../prisma');
 const { generateReceiptPdf } = require('../utils/receiptGenerator');
+const { getAdminBranchScope, hasAdminBranchAccess } = require('../utils/branchAuth');
+const { isNonEmptyString } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const normalizeGradeKey = (grade) => {
   const number = String(grade || '').match(/\d+/)?.[0];
@@ -39,21 +42,35 @@ const notifyFeeAudience = async ({ student, title, message, type = 'Fee' }) => {
 // @access  Private (Admin/Bursar)
 const recordPayment = async (req, res) => {
   try {
-    const { studentId, amount, description, month, dueDate } = req.body;
+    const { studentId, amount, description, month, dueDate } = req.body || {};
+    const parsedAmount = Number(amount);
+    const parsedDueDate = dueDate ? new Date(dueDate) : null;
+
+    if (
+      !isNonEmptyString(studentId) ||
+      !Number.isFinite(parsedAmount) ||
+      parsedAmount <= 0 ||
+      !isNonEmptyString(description) ||
+      !isNonEmptyString(month) ||
+      !parsedDueDate ||
+      Number.isNaN(parsedDueDate.getTime())
+    ) {
+      return res.status(400).json({
+        message: 'studentId, positive numeric amount, description, month, and a valid dueDate are required.'
+      });
+    }
 
     const student = await prisma.student.findUnique({
-      where: { id: studentId }
+      where: { id: studentId.trim() }
     });
     if (!student) {
       return res.status(404).json({ message: 'Student not found' });
     }
 
-    // Branch-scoped users (BranchAdmin, BranchCashier) can only record payments
-    // for students in their own branch.
-    if (req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__') {
-      if (student.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
-      }
+    // Branch-scoped users (BranchAdmin, Cashier) can only record payments
+    // for students in their own branch (failing closed when branchId is missing).
+    if (!hasAdminBranchAccess(req, student.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
     }
 
     if (req.user.role === 'Parent') {
@@ -77,12 +94,12 @@ const recordPayment = async (req, res) => {
 
     const fee = await prisma.fee.create({
       data: {
-        studentId: studentId,
+        studentId: studentId.trim(),
         academicYearId: activeYear?.id || null,
-        amount: Number(amount),
-        description,
-        month,
-        dueDate: new Date(dueDate),
+        amount: parsedAmount,
+        description: description.trim(),
+        month: month.trim(),
+        dueDate: parsedDueDate,
         paid: true, // Assuming this endpoint records actual payments made
         paymentDate: new Date(),
       }
@@ -96,7 +113,7 @@ const recordPayment = async (req, res) => {
 
     res.status(201).json(responseFee);
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    return sendSafeError(res, error, { context: 'recordPayment' });
   }
 };
 
@@ -145,7 +162,7 @@ const getDefaulters = async (req, res) => {
 
     res.status(200).json(responseDefaulters);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -230,7 +247,7 @@ const getPaidStudentsByClass = async (req, res) => {
       paidStudents,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -284,7 +301,7 @@ const createFeeStructure = async (req, res) => {
     // Map tuitionFee back to amount for the frontend
     res.status(200).json({ ...feeStructure, amount: feeStructure.tuitionFee });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -324,7 +341,7 @@ const getFeeStructures = async (req, res) => {
 
     res.status(200).json(mapped);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -340,7 +357,7 @@ const deleteFeeStructure = async (req, res) => {
     await logActivity(req.user._id, 'Delete Fee Structure', id, `Deleted fee structure for ${existing.grade}`);
     res.status(200).json({ message: `Fee structure for ${existing.grade} deleted.` });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -354,13 +371,21 @@ const generateMonthlyFees = async (req, res) => {
       return res.status(400).json({ message: 'month is required.' });
     }
 
+    const { scoped, branchId: scopedBranchId } = getAdminBranchScope(req);
+    if (scoped && (!scopedBranchId || scopedBranchId === '__none__')) {
+      return res.status(403).json({ message: 'Access denied. Account is not assigned to a valid branch.' });
+    }
+    if (scoped && branchId && branchId !== 'all' && branchId !== scopedBranchId) {
+      return res.status(403).json({ message: 'Access denied. Cannot generate invoices for another branch.' });
+    }
+
     const activeYear = await prisma.academicYear.findFirst({
       where: { isActive: true }
     });
 
-    const targetBranchId = (branchId && branchId !== 'all')
-      ? branchId
-      : (req.branchFilter?.branchId && req.branchFilter.branchId !== '__none__' ? req.branchFilter.branchId : null);
+    const targetBranchId = scoped
+      ? scopedBranchId
+      : (branchId && branchId !== 'all' ? branchId : null);
 
     // Filter fee structures by branch if specified (include global fee structures as fallback)
     const feeStructureWhere = { academicYearId: activeYear?.id };
@@ -475,7 +500,7 @@ const generateMonthlyFees = async (req, res) => {
       skippedNoFeeConfigured: skippedNoFee
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -552,7 +577,7 @@ const sendBulkFeeReminders = async (req, res) => {
       invoices: fees.length
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -631,7 +656,7 @@ const getMyFees = async (req, res) => {
 
     res.status(200).json(response);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -723,7 +748,7 @@ const submitBankPayment = async (req, res) => {
 
     res.status(201).json({ message: 'Payment submitted for verification.', payment });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -796,7 +821,7 @@ const getOutstandingFees = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -819,10 +844,8 @@ const markFeePaidInCash = async (req, res) => {
     }
 
     // Branch-scoped users can only mark fees paid for students in their own branch.
-    if (req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__') {
-      if (fee.student?.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. This invoice does not belong to your branch.' });
-      }
+    if (!hasAdminBranchAccess(req, fee.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. This invoice does not belong to your branch.' });
     }
 
     const transactionReference = `CASH-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -862,7 +885,7 @@ const markFeePaidInCash = async (req, res) => {
 
     res.status(200).json({ message: 'Cash payment recorded.', ...result });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -892,11 +915,8 @@ const voidPayment = async (req, res) => {
       return res.status(404).json({ message: 'Payment record not found.' });
     }
 
-    const targetBranchId = req.branchFilter?.branchId;
-    if (targetBranchId && targetBranchId !== '__none__') {
-      if (payment.fee?.student?.branchId !== targetBranchId) {
-        return res.status(403).json({ message: 'Access denied. This payment belongs to a different branch.' });
-      }
+    if (!hasAdminBranchAccess(req, payment.fee?.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. This payment belongs to a different branch.' });
     }
 
     const receiptNo = payment.receipt?.receiptNumber || 'N/A';
@@ -923,7 +943,7 @@ const voidPayment = async (req, res) => {
 
     res.status(200).json({ message: 'Payment voided successfully. Invoice restored to unpaid.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -949,7 +969,7 @@ const getPendingPayments = async (req, res) => {
     });
     res.status(200).json(payments);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1031,7 +1051,7 @@ const getCashierPayments = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1053,10 +1073,8 @@ const verifyPayment = async (req, res) => {
     }
 
     // Branch-scoped users can only verify payments for students in their own branch.
-    if (req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__') {
-      if (payment.fee?.student?.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. This payment does not belong to your branch.' });
-      }
+    if (!hasAdminBranchAccess(req, payment.fee?.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. This payment does not belong to your branch.' });
     }
 
     const updatedPayment = await prisma.$transaction(async (tx) => {
@@ -1098,8 +1116,65 @@ const verifyPayment = async (req, res) => {
 
     res.status(200).json({ message: `Payment is now ${status}.`, payment: updatedPayment });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
+};
+
+/**
+ * Enforce object-level authorization on a fee receipt across JSON and PDF endpoints.
+ * - SuperAdmin: unrestricted
+ * - Admin / Cashier: branch-scoped via hasAdminBranchAccess (SchoolAdmin unscoped unless X-Branch-Id is set)
+ * - Student: own receipt only
+ * - Parent: linked children only
+ * - Any other role: denied (fail closed)
+ */
+const authorizeReceiptAccess = async (req, receipt) => {
+  const role = req.user?.role;
+  const actorId = req.user?._id || req.user?.id;
+  const studentId = receipt?.payment?.fee?.student?.id;
+  const studentBranchId = receipt?.payment?.fee?.student?.branchId;
+
+  if (role === 'SuperAdmin') {
+    return { ok: true };
+  }
+
+  if (role === 'Admin' || role === 'Cashier') {
+    if (!hasAdminBranchAccess(req, studentBranchId)) {
+      return { ok: false, status: 403, message: 'Access denied. Receipt belongs to another branch.' };
+    }
+    return { ok: true };
+  }
+
+  if (role === 'Student') {
+    const student = actorId
+      ? await prisma.student.findUnique({
+          where: { userId: actorId },
+          select: { id: true }
+        })
+      : null;
+
+    if (!student || !studentId || student.id !== studentId) {
+      return { ok: false, status: 403, message: 'You can only access your own receipts.' };
+    }
+    return { ok: true };
+  }
+
+  if (role === 'Parent') {
+    const parent = actorId
+      ? await prisma.parent.findFirst({
+          where: { userId: actorId },
+          include: { children: { select: { id: true } } }
+        })
+      : null;
+
+    const isLinked = Boolean(studentId && parent?.children?.some((child) => child.id === studentId));
+    if (!isLinked) {
+      return { ok: false, status: 403, message: 'You can only access receipts for your linked students.' };
+    }
+    return { ok: true };
+  }
+
+  return { ok: false, status: 403, message: 'Access denied. Insufficient permissions.' };
 };
 
 const getReceipt = async (req, res) => {
@@ -1129,15 +1204,20 @@ const getReceipt = async (req, res) => {
       return res.status(404).json({ message: 'Receipt not found.' });
     }
 
+    const authz = await authorizeReceiptAccess(req, receipt);
+    if (!authz.ok) {
+      return res.status(authz.status).json({ message: authz.message });
+    }
+
     res.status(200).json(receipt);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
 // @desc    Download receipt as PDF
 // @route   GET /api/fees/receipts/:paymentId/pdf
-// @access  Private (Student/Parent/Cashier/Admin)
+// @access  Private (Student/Parent/Cashier/Admin/SuperAdmin)
 const downloadReceiptPdf = async (req, res) => {
   try {
     const { paymentId } = req.params;
@@ -1166,6 +1246,11 @@ const downloadReceiptPdf = async (req, res) => {
       return res.status(404).json({ message: 'Receipt not found.' });
     }
 
+    const authz = await authorizeReceiptAccess(req, receipt);
+    if (!authz.ok) {
+      return res.status(authz.status).json({ message: authz.message });
+    }
+
     const studentId = receipt.payment?.fee?.student?.id;
     
     // Get full student details including studentId and grade
@@ -1177,27 +1262,6 @@ const downloadReceiptPdf = async (req, res) => {
       });
       if (fullStudent) {
         studentDetails = { ...studentDetails, ...fullStudent };
-      }
-    }
-
-    if (req.user.role === 'Student') {
-      const student = await prisma.student.findUnique({
-        where: { userId: req.user._id },
-        select: { id: true }
-      });
-
-      if (!student || student.id !== studentId) {
-        return res.status(403).json({ message: 'You can only download your own receipts.' });
-      }
-    } else if (req.user.role === 'Parent') {
-      const parent = await prisma.parent.findFirst({
-        where: { userId: req.user._id },
-        include: { children: { select: { id: true } } }
-      });
-
-      const isLinked = parent?.children.some((child) => child.id === studentId);
-      if (!isLinked) {
-        return res.status(403).json({ message: 'You can only download receipts for your linked students.' });
       }
     }
 
@@ -1223,7 +1287,7 @@ const downloadReceiptPdf = async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename=receipt-${receipt.receiptNumber}.pdf`);
     res.send(pdfBuffer);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

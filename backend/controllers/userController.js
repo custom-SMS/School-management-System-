@@ -1,6 +1,9 @@
 const prisma = require('../prisma');
 const bcrypt = require('bcryptjs');
 const { logActivity } = require('../middleware/auditLogger');
+const { parsePagination } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
+const { bumpUserSessionVersion } = require('../utils/sessionRevocation');
 
 // Helper to check if a target user is within the requesting admin's branch scope
 const isUserInScope = async (reqUser, targetUserId) => {
@@ -70,8 +73,12 @@ const getUsers = async (req, res) => {
     const isPaginated = req.query.paginate === 'true' || req.query.page || req.query.limit || req.query.search || req.query.role;
 
     if (isPaginated) {
-      const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
-      const limitNum = Math.max(1, parseInt(req.query.limit, 10) || 15);
+      const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 15 });
+      if (pagination.error) {
+        return res.status(400).json({ message: pagination.error });
+      }
+      const pageNum = pagination.page;
+      const limitNum = pagination.limit;
       const search = req.query.search?.trim();
       const filterRole = req.query.role?.trim();
 
@@ -173,7 +180,7 @@ const getUsers = async (req, res) => {
     });
     return res.status(200).json(users);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -353,7 +360,7 @@ const getUserById = async (req, res) => {
     });
   } catch (error) {
     console.error('[getUserById] Error:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -385,6 +392,10 @@ const updateUserStatus = async (req, res) => {
       select: { id: true, name: true, email: true, role: true, isActive: true }
     });
 
+    if (!updatedUser.isActive) {
+      await bumpUserSessionVersion(updatedUser.id);
+    }
+
     if (updatedUser.role === 'Teacher' && !updatedUser.isActive) {
       const teacherProfile = await prisma.teacher.findUnique({
         where: { userId: updatedUser.id },
@@ -408,7 +419,7 @@ const updateUserStatus = async (req, res) => {
 
     res.status(200).json({ message: `User status updated to ${isActive ? 'Active' : 'Inactive'}`, user: updatedUser });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -449,9 +460,11 @@ const updateUserRole = async (req, res) => {
       data: { role }
     });
 
+    await bumpUserSessionVersion(updatedUser.id);
+
     res.json(updatedUser);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -481,6 +494,8 @@ const resetUserPassword = async (req, res) => {
       select: { id: true, name: true, email: true }
     });
 
+    await bumpUserSessionVersion(updatedUser.id);
+
     await logActivity(
       req.user._id,
       'Reset User Password',
@@ -490,7 +505,7 @@ const resetUserPassword = async (req, res) => {
 
     res.status(200).json({ message: 'Password reset successfully.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

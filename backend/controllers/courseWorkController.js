@@ -1,4 +1,6 @@
 const prisma = require('../prisma');
+const { parsePagination } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -681,14 +683,19 @@ exports.adminOverview = async (req, res) => {
       teacherParticipationRate: teachers > 0 ? Math.round((activeSet.size / teachers) * 100) : 0,
     });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 
 /** GET /api/coursework/admin/all-assignments */
 exports.adminAllAssignments = async (req, res) => {
   try {
-    const { branchId, grade, status, teacherId, page = 1, limit = 50 } = req.query;
+    const { branchId, grade, status, teacherId } = req.query;
+    const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 50 });
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const { page, limit, skip } = pagination;
     const where = {
       ...(branchId && { branchId }),
       ...(grade && { grade }),
@@ -700,21 +707,26 @@ exports.adminAllAssignments = async (req, res) => {
         where,
         select: courseSelect,
         orderBy: { createdAt: 'desc' },
-        skip: (Number(page) - 1) * Number(limit),
-        take: Number(limit),
+        skip,
+        take: limit,
       }),
       prisma.coursework.count({ where }),
     ]);
-    res.json({ items, total, page: Number(page), limit: Number(limit) });
+    res.json({ items, total, page, limit });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err, { context: 'adminAllAssignments' });
   }
 };
 
 /** GET /api/coursework/admin/all-materials */
 exports.adminAllMaterials = async (req, res) => {
   try {
-    const { branchId, grade, type, teacherId, page = 1, limit = 50 } = req.query;
+    const { branchId, grade, type, teacherId } = req.query;
+    const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 50 });
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const { page, limit, skip } = pagination;
     const where = {
       ...(branchId && { branchId }),
       ...(grade && { grade }),
@@ -726,14 +738,14 @@ exports.adminAllMaterials = async (req, res) => {
         where,
         select: materialSelect,
         orderBy: { createdAt: 'desc' },
-        skip: (Number(page) - 1) * Number(limit),
-        take: Number(limit),
+        skip,
+        take: limit,
       }),
       prisma.studyMaterial.count({ where }),
     ]);
-    res.json({ items, total, page: Number(page), limit: Number(limit) });
+    res.json({ items, total, page, limit });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err, { context: 'adminAllMaterials' });
   }
 };
 
@@ -764,7 +776,7 @@ exports.adminTeacherCompliance = async (req, res) => {
     }));
     res.json(result);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return sendSafeError(res, err);
   }
 };
 

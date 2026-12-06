@@ -11,7 +11,7 @@ type GradeFee = {
 
 type GeneratedCredentials = {
   studentId: string;
-  password: string;
+  activationRequired?: boolean;
 };
 
 type GuardianForm = {
@@ -27,7 +27,8 @@ type GuardianCredential = {
   parentId: string;
   fullName: string;
   email: string | null;
-  password: string | null;
+  activationRequired?: boolean;
+  accountLinked?: boolean;
   primary?: boolean;
 };
 
@@ -270,10 +271,10 @@ export default function RegisterStudentEnhanced() {
                   {generatedCredentials && (
                     <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
                       <div className="font-semibold">
-                        Generated student credentials
+                        Student account created
                       </div>
                       <div>Student ID: {generatedCredentials.studentId}</div>
-                      <div>Password: {generatedCredentials.password}</div>
+                      <div>Status: Pending email activation</div>
                     </div>
                   )}
                   {guardianCredentials.length > 0 && (
@@ -292,11 +293,11 @@ export default function RegisterStudentEnhanced() {
                             {guardian.email && (
                               <div>Email: {guardian.email}</div>
                             )}
-                            {guardian.password ? (
-                              <div>Password: {guardian.password}</div>
-                            ) : (
-                              <div>Existing account linked to student</div>
-                            )}
+                            <div>
+                              {guardian.activationRequired
+                                ? 'Pending email activation'
+                                : 'Existing account linked to student'}
+                            </div>
                           </div>
                         ))}
                       </div>

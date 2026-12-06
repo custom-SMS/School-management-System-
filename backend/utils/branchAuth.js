@@ -15,7 +15,7 @@ const cleanGradeName = (name) =>
     .replace(/grade|class/g, '');
 
 /**
- * Resolve the effective branch restriction for an Admin request.
+ * Resolve the effective branch restriction for a staff request (Admin or Cashier).
  * Returns { scoped: boolean, branchId: string | null }.
  * When scoped is true and branchId is '__none__' or falsy, access must fail closed.
  */
@@ -27,6 +27,11 @@ function getAdminBranchScope(req) {
 
   if (user.role === 'SuperAdmin') {
     return { scoped: false, branchId: null };
+  }
+
+  if (user.role === 'Cashier') {
+    const assignedBranchId = req.branchFilter?.branchId || user.branchId || '__none__';
+    return { scoped: true, branchId: assignedBranchId };
   }
 
   if (user.role !== 'Admin') {

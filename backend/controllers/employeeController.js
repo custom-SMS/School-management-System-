@@ -2,6 +2,8 @@ const prisma = require('../prisma');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { sendTeacherCredentialsEmail } = require('../utils/emailService');
+const { parsePagination } = require('../utils/validation');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const generatePassword = () => crypto.randomBytes(4).toString('hex');
 
@@ -20,8 +22,12 @@ const getEmployees = async (req, res) => {
   try {
     const isPaginated = req.query.paginate === 'true' || req.query.page !== undefined || req.query.limit !== undefined;
 
-    const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(req.query.limit, 10) || 15);
+    const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 15 });
+    if (isPaginated && pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const pageNum = pagination.page;
+    const limitNum = pagination.limit;
     const search = req.query.search?.trim();
     const filterRole = req.query.role?.trim();
     const branchId = req.query.branchId?.trim();
@@ -105,7 +111,7 @@ const getEmployees = async (req, res) => {
 
     res.json(formattedEmployees);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -215,7 +221,7 @@ const registerEmployee = async (req, res) => {
     });
 
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -277,7 +283,7 @@ const updateEmployee = async (req, res) => {
     
     res.json({ message: 'Employee updated', employee: updated });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -298,7 +304,7 @@ const deleteEmployee = async (req, res) => {
     
     res.json({ message: 'Employee deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
