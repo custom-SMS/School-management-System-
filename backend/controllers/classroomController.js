@@ -1153,70 +1153,85 @@ const setGradingStructure = async (req, res) => {
     if (!Array.isArray(components) || components.length === 0) {
       return res.status(400).json({ message: 'At least one grading component is required.' });
     }
+    const normalizedComponents = [];
     for (const comp of components) {
       if (!comp.name || typeof comp.name !== 'string' || !comp.name.trim()) {
         return res.status(400).json({ message: 'Each component must have a valid name.' });
       }
-      if (typeof comp.weight !== 'number' || comp.weight < 0 || comp.weight > 100) {
+      const weight = Number(comp.weight);
+      if (Number.isNaN(weight) || weight < 0 || weight > 100) {
         return res.status(400).json({ message: `Component "${comp.name}" has an invalid weight. Must be 0–100.` });
       }
+      normalizedComponents.push({
+        ...comp,
+        name: comp.name.trim(),
+        weight,
+      });
     }
-    const totalWeight = components.reduce((sum, c) => sum + Number(c.weight), 0);
+    const totalWeight = normalizedComponents.reduce((sum, c) => sum + c.weight, 0);
     if (Math.abs(totalWeight - 100) > 0.001) {
       return res.status(400).json({ message: `Component weights must sum to exactly 100%. Current total: ${totalWeight}%` });
     }
 
-    // Get the active academic year
-    const activeYear = await prisma.academicYear.findFirst({ where: { isActive: true } });
-    if (!activeYear) {
-      return res.status(400).json({ message: 'No active academic year found. Please set an active academic year first.' });
+    const numericPassMark = Number(passMark ?? 50);
+    if (Number.isNaN(numericPassMark) || numericPassMark < 0 || numericPassMark > 100) {
+      return res.status(400).json({ message: 'Pass mark must be between 0 and 100.' });
     }
 
-    // Deactivate old structure for the current academic year
-    await prisma.gradingStructure.updateMany({ 
-      where: { academicYearId: activeYear.id },
-      data: { isActive: false } 
-    });
+    // Resolve target academic year (respecting SuperAdmin year view header if provided)
+    const targetYear = await getSelectedYear(req);
+    if (!targetYear) {
+      return res.status(400).json({ message: 'No active academic year found. Please set an active academic year first.' });
+    }
 
     // Map first 4 components to legacy fixed fields for backward compatibility
     const legacyMap = {};
     const legacyFields = ['quizWeight', 'assignmentWeight', 'midtermWeight', 'finalWeight'];
-    const legacyMaxMarks = ['quizMaxMarks', 'assignmentMaxMarks', 'midtermMaxMarks', 'finalMaxMarks'];
-    components.slice(0, 4).forEach((comp, i) => {
+    normalizedComponents.slice(0, 4).forEach((comp, i) => {
       legacyMap[legacyFields[i]] = comp.weight;
-      legacyMap[legacyMaxMarks[i]] = comp.maxMarks || 100;
     });
 
-    const structure = await prisma.gradingStructure.create({
-      data: {
-        components,
-        passMark: Number(passMark ?? 50),
-        isActive: true,
-        quizWeight: legacyMap.quizWeight ?? 10,
-        assignmentWeight: legacyMap.assignmentWeight ?? 20,
-        midtermWeight: legacyMap.midtermWeight ?? 30,
-        finalWeight: legacyMap.finalWeight ?? 40,
-        quizMaxMarks: legacyMap.quizMaxMarks ?? 20,
-        assignmentMaxMarks: legacyMap.assignmentMaxMarks ?? 50,
-        midtermMaxMarks: legacyMap.midtermMaxMarks ?? 100,
-        finalMaxMarks: legacyMap.finalMaxMarks ?? 100,
-        academicYearId: activeYear.id,
-      }
+    const structure = await prisma.$transaction(async (tx) => {
+      await tx.gradingStructure.updateMany({
+        where: { academicYearId: targetYear.id },
+        data: { isActive: false },
+      });
+
+      return tx.gradingStructure.create({
+        data: {
+          components: normalizedComponents,
+          passMark: numericPassMark,
+          isActive: true,
+          quizWeight: legacyMap.quizWeight ?? 10,
+          assignmentWeight: legacyMap.assignmentWeight ?? 20,
+          midtermWeight: legacyMap.midtermWeight ?? 30,
+          finalWeight: legacyMap.finalWeight ?? 40,
+          academicYearId: targetYear.id,
+        },
+      });
     });
+
+    // Bump Redis cache version before sending response so an immediate GET never reads stale cache
+    try {
+      const { bumpResourceVersion } = require('../utils/cacheVersions');
+      await bumpResourceVersion('classrooms');
+    } catch (cacheErr) {
+      console.error('Failed to bump classrooms cache version:', cacheErr.message);
+    }
 
     const { logActivity } = require('../middleware/auditLogger');
-    const summary = components.map(c => `${c.name}: ${c.weight}%`).join(', ');
-    await logActivity(req.user._id, 'Configure Grading Structure', structure.id, `Set dynamic components: [${summary}] — Pass mark: ${passMark ?? 50}%`);
+    const summary = normalizedComponents.map(c => `${c.name}: ${c.weight}%`).join(', ');
+    await logActivity(req.user._id, 'Configure Grading Structure', structure.id, `Set dynamic components: [${summary}] — Pass mark: ${numericPassMark}%`);
 
     res.status(200).json({
       id: structure.id,
       components: structure.components,
       passMark: structure.passMark,
       isActive: structure.isActive,
-      quizMaxMarks: structure.quizMaxMarks,
-      assignmentMaxMarks: structure.assignmentMaxMarks,
-      midtermMaxMarks: structure.midtermMaxMarks,
-      finalMaxMarks: structure.finalMaxMarks,
+      quizMaxMarks: 20,
+      assignmentMaxMarks: 50,
+      midtermMaxMarks: 100,
+      finalMaxMarks: 100,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -1239,11 +1254,12 @@ const getGradingStructure = async (req, res) => {
       academicYearId = activeYear.id;
     }
 
-    const structure = await prisma.gradingStructure.findFirst({ 
-      where: { 
+    const structure = await prisma.gradingStructure.findFirst({
+      where: {
         isActive: true,
-        academicYearId: academicYearId
-      } 
+        academicYearId: academicYearId,
+      },
+      orderBy: { createdAt: 'desc' },
     });
 
     if (structure?.components && Array.isArray(structure.components) && structure.components.length > 0) {

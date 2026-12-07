@@ -20,6 +20,7 @@ export default function Settings() {
   ]);
   const [passMark, setPassMark] = useState(50);
   const [savingWeights, setSavingWeights] = useState(false);
+  const [gradingDirty, setGradingDirty] = useState(false);
   // Inline add/edit state
   const [newCompName, setNewCompName] = useState('');
   const [newCompWeight, setNewCompWeight] = useState('');
@@ -58,10 +59,13 @@ export default function Settings() {
 
   const fetchWeights = async () => {
     try {
-      const res = await axios.get('/classroom/grading-structure');
+      const res = await axios.get('/classroom/grading-structure', {
+        headers: { 'x-no-cache': '1' },
+      });
       if (res.data?.components && Array.isArray(res.data.components)) {
         setGradingComponents(res.data.components);
         setPassMark(res.data.passMark ?? 50);
+        setGradingDirty(false);
       }
     } catch (err) {
       console.error(err);
@@ -105,9 +109,6 @@ export default function Settings() {
         setHeaderTitle(s.branding.headerTitle ?? headerTitle);
         setLogo(s.branding.logo ?? '');
       }
-      if (s.grading) {
-        setPassMark(s.grading.passMark ?? 50);
-      }
     } catch (err) {
       console.error(err);
     }
@@ -129,11 +130,14 @@ export default function Settings() {
       toast.error('A component with that name already exists.'); return;
     }
     setGradingComponents(prev => [...prev, { name, weight }]);
+    setGradingDirty(true);
     setNewCompName(''); setNewCompWeight('');
   };
 
   const handleDeleteComponent = (idx) => {
     setGradingComponents(prev => prev.filter((_, i) => i !== idx));
+    if (editingCompIdx === idx) setEditingCompIdx(null);
+    setGradingDirty(true);
   };
 
   const handleStartEdit = (idx) => {
@@ -142,13 +146,35 @@ export default function Settings() {
     setEditingCompWeight(String(gradingComponents[idx].weight));
   };
 
-  const handleSaveEdit = (idx) => {
+  const validateAndBuildEditedComponents = () => {
+    if (editingCompIdx === null) {
+      return { components: gradingComponents, committedEdit: false };
+    }
     const name = editingCompName.trim();
     const weight = Number(editingCompWeight);
-    if (!name) { toast.error('Name is required.'); return; }
-    if (isNaN(weight) || weight < 0 || weight > 100) { toast.error('Weight must be 0–100.'); return; }
-    setGradingComponents(prev => prev.map((c, i) => i === idx ? { name, weight } : c));
+    if (!name) {
+      return { error: 'Component name is required.' };
+    }
+    if (isNaN(weight) || weight < 0 || weight > 100) {
+      return { error: 'Weight must be 0–100.' };
+    }
+    if (gradingComponents.some((c, i) => i !== editingCompIdx && c.name.toLowerCase() === name.toLowerCase())) {
+      return { error: 'A component with that name already exists.' };
+    }
+    const updated = gradingComponents.map((c, i) => (i === editingCompIdx ? { ...c, name, weight } : c));
+    return { components: updated, committedEdit: true };
+  };
+
+  const handleSaveEdit = (idx) => {
+    if (editingCompIdx !== idx) return;
+    const result = validateAndBuildEditedComponents();
+    if (result.error) {
+      toast.error(result.error);
+      return;
+    }
+    setGradingComponents(result.components);
     setEditingCompIdx(null);
+    setGradingDirty(true);
   };
 
   const handleMoveUp = (idx) => {
@@ -158,6 +184,7 @@ export default function Settings() {
       [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
       return arr;
     });
+    setGradingDirty(true);
   };
 
   const handleMoveDown = (idx) => {
@@ -167,22 +194,54 @@ export default function Settings() {
       [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
       return arr;
     });
+    setGradingDirty(true);
+  };
+
+  const persistGradingStructure = async (componentsToSave) => {
+    const numericPassMark = Number(passMark === '' ? 50 : passMark);
+    if (isNaN(numericPassMark) || numericPassMark < 0 || numericPassMark > 100) {
+      toast.error('Pass mark must be between 0 and 100.');
+      return false;
+    }
+    const res = await axios.post('/classroom/grading-structure', {
+      components: componentsToSave.map(c => ({ name: c.name.trim(), weight: Number(c.weight) })),
+      passMark: numericPassMark,
+    });
+    if (res.data?.components && Array.isArray(res.data.components)) {
+      setGradingComponents(res.data.components);
+      setPassMark(res.data.passMark ?? numericPassMark);
+    }
+    setEditingCompIdx(null);
+    setGradingDirty(false);
+    queryClient.invalidateQueries({ queryKey: ['gradingStructure'] });
+    return true;
   };
 
   const handleSaveWeights = async (e) => {
     if (e) e.preventDefault();
-    if (!weightValid) {
-      toast.error(`Weights must sum to 100%. Current total: ${totalWeight.toFixed(1)}%.`);
+    const resolved = validateAndBuildEditedComponents();
+    if (resolved.error) {
+      toast.error(resolved.error);
       return;
     }
+    const componentsToSave = resolved.components;
+    const total = componentsToSave.reduce((s, c) => s + Number(c.weight || 0), 0);
+    if (Math.abs(total - 100) >= 0.001) {
+      toast.error(`Weights must sum to 100%. Current total: ${total.toFixed(1)}%.`);
+      return;
+    }
+    if (resolved.committedEdit) {
+      setGradingComponents(componentsToSave);
+      setEditingCompIdx(null);
+    }
+
     setSavingWeights(true);
     try {
-      await axios.post('/classroom/grading-structure', {
-        components: gradingComponents.map(c => ({ name: c.name, weight: Number(c.weight) })),
-        passMark: Number(passMark),
-      });
+      const saved = await persistGradingStructure(componentsToSave);
+      if (!saved) return;
+      await axios.put('/settings', { grading: { passMark: Number(passMark === '' ? 50 : passMark) } });
+      queryClient.invalidateQueries({ queryKey: ['settings', 'public'] });
       toast.success('Grading structure saved.');
-      fetchWeights();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to save grading structure.');
     } finally {
@@ -226,8 +285,33 @@ export default function Settings() {
   };
 
   const handleSaveChangesAll = async () => {
+    const shouldSaveGrading = activeTab === 'Grading' || gradingDirty || editingCompIdx !== null;
+    let componentsToSave = gradingComponents;
+
+    if (shouldSaveGrading) {
+      const resolved = validateAndBuildEditedComponents();
+      if (resolved.error) {
+        toast.error(resolved.error);
+        return;
+      }
+      componentsToSave = resolved.components;
+      const total = componentsToSave.reduce((s, c) => s + Number(c.weight || 0), 0);
+      if (Math.abs(total - 100) >= 0.001) {
+        toast.error(`Grading weights must sum to 100%. Current total: ${total.toFixed(1)}%.`);
+        return;
+      }
+      if (resolved.committedEdit) {
+        setGradingComponents(componentsToSave);
+        setEditingCompIdx(null);
+      }
+    }
+
     setSavingAll(true);
     try {
+      if (shouldSaveGrading) {
+        const saved = await persistGradingStructure(componentsToSave);
+        if (!saved) return;
+      }
       await axios.put('/settings', {
         security: {
           sessionTimeout,
@@ -254,7 +338,7 @@ export default function Settings() {
           logo,
         },
         grading: {
-          passMark,
+          passMark: Number(passMark === '' ? 50 : passMark),
         },
       });
       // Invalidate the public settings query so the logo appears immediately
@@ -612,7 +696,10 @@ export default function Settings() {
                       <input
                         type="number" min="0" max="100"
                         value={passMark}
-                        onChange={(e) => setPassMark(Number(e.target.value))}
+                        onChange={(e) => {
+                          setPassMark(e.target.value === '' ? '' : Number(e.target.value));
+                          setGradingDirty(true);
+                        }}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 outline-none focus:border-slate-400 focus:bg-white text-sm"
                       />
                       <p className="text-xs text-slate-400">Minimum % to pass a subject — used on report cards.</p>
@@ -754,8 +841,9 @@ export default function Settings() {
                       )}
                     </div>
                     <button
+                      type="button"
                       onClick={handleSaveWeights}
-                      disabled={savingWeights || !weightValid}
+                      disabled={savingWeights || (!weightValid && editingCompIdx === null)}
                       className="rounded-xl bg-slate-900 text-white px-6 py-2.5 text-xs font-bold hover:bg-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap flex-nowrap shrink-0 text-center"
                     >
                       {savingWeights ? 'Saving…' : 'Save Grading Structure'}
