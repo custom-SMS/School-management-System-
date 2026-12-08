@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { 
   login, 
-  logout, 
+  logout,
+  activateAccount,
   getRolePermissions,
   updateRolePermissions,
   getCurrentUserPermissions
@@ -46,6 +47,7 @@ const { authLimiter } = require('../middleware/rateLimiter');
  *         description: Invalid email or password
  */
 router.post('/login', authLimiter, login);
+router.post('/activate', authLimiter, activateAccount);
 
 /**
  * @swagger

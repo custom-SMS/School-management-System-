@@ -109,9 +109,9 @@ export default function RegisterStudentEnhanced() {
 
               {generatedCredentials && (
                 <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-                  <div className="font-semibold">Generated credentials</div>
+                  <div className="font-semibold">Student account created</div>
                   <div>Student ID: {generatedCredentials.studentId}</div>
-                  <div>Password: {generatedCredentials.password}</div>
+                  <div>Status: Pending email activation</div>
                 </div>
               )}
 

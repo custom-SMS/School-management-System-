@@ -97,7 +97,7 @@ router.get('/me', verifyToken, checkRole(['Teacher']), setCacheResource('classro
  *       200:
  *         description: Homeroom teacher removed
  */
-router.delete('/homeroom/:classId', verifyToken, checkRole(['Admin', 'SuperAdmin']), invalidateResource('classrooms'), removeHomeRoomAssignment);
+router.delete('/homeroom/:classId', verifyToken, checkRole(['Admin', 'SuperAdmin']), injectBranchFilter, invalidateResource('classrooms'), removeHomeRoomAssignment);
 
 /**
  * @swagger

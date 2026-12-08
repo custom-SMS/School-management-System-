@@ -1,7 +1,19 @@
 const prisma = require('../prisma');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const { validateBody, loginSchema } = require('../utils/validation');
+const { validateBody, loginSchema, activateAccountSchema } = require('../utils/validation');
+const { consumeActivationToken } = require('../utils/activationToken');
+const {
+  revokeToken,
+  getUserSessionVersion,
+  bumpUserSessionVersion,
+} = require('../utils/sessionRevocation');
+const {
+  checkAccountLoginLimit,
+  recordFailedLoginAttempt,
+  clearFailedLoginAttempts,
+} = require('../middleware/rateLimiter');
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -28,6 +40,14 @@ const login = async (req, res) => {
   try {
     const { identifier, email, studentId, password } = loginSchema.parse(req.body);
     const loginValue = identifier || email || studentId;
+
+    const accountLimit = await checkAccountLoginLimit(loginValue);
+    if (!accountLimit.allowed) {
+      return res.status(429).json({
+        message: 'Too many failed login attempts for this account. Please try again in a few minutes.',
+        retryAfter: accountLimit.retryAfter,
+      });
+    }
 
     let user = null;
     let studentProfile = null;
@@ -71,6 +91,7 @@ const login = async (req, res) => {
     }
 
     if (!user) {
+      await recordFailedLoginAttempt(loginValue);
       return res.status(400).json({ message: 'Invalid email or password' });
     }
 
@@ -81,7 +102,16 @@ const login = async (req, res) => {
     // 2. Check if password is correct
     const validPassword = await bcrypt.compare(password, user.password);
     if (!validPassword) {
+      await recordFailedLoginAttempt(loginValue);
+      if (user.email && user.email !== loginValue) {
+        await recordFailedLoginAttempt(user.email);
+      }
       return res.status(400).json({ message: 'Invalid email or password' });
+    }
+
+    await clearFailedLoginAttempts(loginValue);
+    if (user.email && user.email !== loginValue) {
+      await clearFailedLoginAttempts(user.email);
     }
 
     // Look up UserScope for scoped admin roles
@@ -113,7 +143,8 @@ const login = async (req, res) => {
       levelId = studentProfile.levelId || null;
     }
 
-    // 3. Create and assign a token
+    // 3. Create and assign a token with unique jti and current session version (sv)
+    const sessionVersion = await getUserSessionVersion(user.id);
     const token = jwt.sign(
       {
         _id: user.id,
@@ -122,6 +153,8 @@ const login = async (req, res) => {
         schoolId,
         branchId,
         levelId,
+        jti: crypto.randomUUID(),
+        sv: sessionVersion,
       },
       process.env.JWT_SECRET || 'fallback_secret_key',
       { expiresIn: '1d' }
@@ -171,14 +204,41 @@ const login = async (req, res) => {
   }
 };
 
-const logout = (req, res) => {
-  // Clear the auth cookie. Options (except maxAge) must match those used when setting it.
-  res.clearCookie(AUTH_COOKIE, {
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-  });
-  res.json({ message: 'Logged out successfully' });
+const extractLogoutTokens = (req) => {
+  const tokens = new Set();
+  if (req.cookies?.[AUTH_COOKIE]) tokens.add(req.cookies[AUTH_COOKIE]);
+  if (req.headers?.authorization && req.headers.authorization.startsWith('Bearer ')) {
+    const bearer = req.headers.authorization.split(' ')[1]?.trim();
+    if (bearer) tokens.add(bearer);
+  }
+  if (typeof req.query?.token === 'string' && req.query.token.trim()) {
+    tokens.add(req.query.token.trim());
+  }
+  return Array.from(tokens);
+};
+
+const logout = async (req, res) => {
+  try {
+    const tokens = extractLogoutTokens(req);
+    for (const token of tokens) {
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'fallback_secret_key');
+        await revokeToken({ token, decoded });
+      } catch {
+        // Ignore already-expired or malformed tokens during logout while still clearing the cookie.
+      }
+    }
+
+    // Clear the auth cookie. Options (except maxAge) must match those used when setting it.
+    res.clearCookie(AUTH_COOKIE, {
+      httpOnly: true,
+      secure: isProduction,
+      sameSite: isProduction ? 'none' : 'lax',
+    });
+    res.json({ message: 'Logged out successfully' });
+  } catch (err) {
+    safeError(err, res);
+  }
 };
 
 const getRolePermissions = async (req, res) => {
@@ -240,9 +300,50 @@ const getCurrentUserPermissions = async (req, res) => {
   }
 };
 
+const activateAccount = async (req, res) => {
+  try {
+    const parsed = activateAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        message: parsed.error.errors?.[0]?.message || 'Invalid activation request.',
+      });
+    }
+
+    const { token, password } = parsed.data;
+    const consumed = await consumeActivationToken(prisma, token);
+    if (!consumed.ok) {
+      return res.status(consumed.status).json({ message: consumed.message });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const updatedUser = await prisma.user.update({
+      where: { id: consumed.payload.userId },
+      data: {
+        password: hashedPassword,
+        isActive: true,
+      },
+      select: { id: true, role: true },
+    });
+
+    await bumpUserSessionVersion(updatedUser.id);
+
+    try {
+      const { logActivity } = require('../middleware/auditLogger');
+      await logActivity(updatedUser.id, 'Activate Account', updatedUser.id, `Activated ${updatedUser.role} account via single-use link`);
+    } catch {
+      // Non-fatal audit log failure
+    }
+
+    return res.status(200).json({ message: 'Account activated successfully. You can now log in.' });
+  } catch (err) {
+    safeError(err, res);
+  }
+};
+
 module.exports = {
   login,
   logout,
+  activateAccount,
   getRolePermissions,
   updateRolePermissions,
   getCurrentUserPermissions

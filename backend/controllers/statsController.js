@@ -1,5 +1,6 @@
 const prisma = require('../prisma');
 const { resolveYearFromRequest } = require('../utils/academicYear');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const normalizeClassLabel = (value) => {
   const label = String(value ?? '').trim();
@@ -262,7 +263,7 @@ const getAdminStats = async (req, res) => {
     });
 
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -445,7 +446,7 @@ const getStudentPortalStats = async (req, res) => {
     });
 
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -859,8 +860,7 @@ const getTeacherPortalStats = async (req, res) => {
       recentAttendance,
     });
   } catch (error) {
-    console.error('Teacher portal stats error:', error);
-    res.status(500).json({ message: error.message, stack: error.stack });
+    return sendSafeError(res, error, { context: 'getTeacherPortalStats' });
   }
 };
 
@@ -1041,7 +1041,7 @@ const getParentPortalStats = async (req, res) => {
       children,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
  }
 };
 
@@ -1246,7 +1246,7 @@ const getSuperAdminStats = async (req, res) => {
       recentAuditLogs
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

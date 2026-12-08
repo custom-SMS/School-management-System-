@@ -135,6 +135,6 @@ router.post('/', verifyToken, checkRole(['Admin', 'SuperAdmin']), injectBranchFi
  *       200:
  *         description: Slot deleted
  */
-router.delete('/:id', verifyToken, checkRole(['Admin', 'SuperAdmin']), invalidateResource('classrooms'), deleteTimetableSlot);
+router.delete('/:id', verifyToken, checkRole(['Admin', 'SuperAdmin']), injectBranchFilter, invalidateResource('classrooms'), deleteTimetableSlot);
 
 module.exports = router;

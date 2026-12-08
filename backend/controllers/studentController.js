@@ -2,8 +2,12 @@ const prisma = require('../prisma');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { isRegistrationOpen, getActiveAcademicYear, resolveYearFromRequest } = require('../utils/academicYear');
-const { sendGuardianCredentialsEmail } = require('../utils/emailService');
-const { createStudentSchema, updateStudentSchema } = require('../utils/validation');
+const { sendGuardianCredentialsEmail, sendAccountActivationEmail } = require('../utils/emailService');
+const { createStudentSchema, updateStudentSchema, isNonEmptyString } = require('../utils/validation');
+const { getAdminBranchScope, hasAdminBranchAccess } = require('../utils/branchAuth');
+const { createActivationToken, buildActivationUrl } = require('../utils/activationToken');
+const { sendSafeError } = require('../utils/errorHandler');
+const { bumpUserSessionVersion } = require('../utils/sessionRevocation');
 
 const resolveGradeSubjectName = (grade) => {
   if (!grade) return 'Subject';
@@ -330,20 +334,25 @@ const upsertGuardianProfile = async ({ contact, student, studentName }) => {
     : null;
 
   if (user && user.role !== 'Parent') {
-    throw new Error(`The email ${email} is already used by a ${user.role.toLowerCase()}.`);
+    const conflictErr = new Error(`The email ${email} is already used by a ${user.role.toLowerCase()}.`);
+    conflictErr.statusCode = 400;
+    conflictErr.isOperational = true;
+    throw conflictErr;
   }
 
-  let generatedPassword = null;
+  let isNewAccount = false;
 
   if (!user) {
-    // Fix 2: generate password and hash it while preparing the create — no extra await chain
-    generatedPassword = generatePassword();
+    // Provision inactive account with unguessable placeholder hash until user activates via link
+    isNewAccount = true;
+    const placeholderSecret = crypto.randomBytes(32).toString('hex');
     user = await prisma.user.create({
       data: {
         name: contact.fullName || `${studentName}'s Guardian`,
         email: email || null,
-        password: await bcrypt.hash(generatedPassword, 10),
+        password: await bcrypt.hash(placeholderSecret, 10),
         role: 'Parent',
+        isActive: false,
       }
     });
   }
@@ -424,17 +433,19 @@ const upsertGuardianProfile = async ({ contact, student, studentName }) => {
   });
 
   return {
+    userId: user.id,
+    isNewAccount,
     parentId: parentProfile.parentId,
     fullName: parentProfile.fullName,
     email: parentProfile.email || null,
-    password: generatedPassword,
+    relationship: parentProfile.relationship || 'Guardian',
     primary: Boolean(contact.primary),
   };
 };
 
-// @desc    Register a new student (Self-Register or Admin)
+// @desc    Register a new student (Authenticated staff only)
 // @route   POST /api/students
-// @access  Public (so students can self-register)
+// @access  Private (SuperAdmin / Admin / Teacher with student_registration)
 const registerStudent = async (req, res) => {
   try {
     const validatedData = createStudentSchema.parse(req.body);
@@ -461,9 +472,10 @@ const registerStudent = async (req, res) => {
 
     const normalizedStudentEmail = normalizeEmail(email);
 
-    const resolvedBranchId = (req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__')
-      ? req.branchFilter.branchId
-      : (req.user?.branchId || req.body.branchId || req.headers['x-branch-id'] || process.env.DEFAULT_BRANCH_ID || null);
+    const { scoped: isScopedAdmin, branchId: scopedBranchId } = getAdminBranchScope(req);
+    if (isScopedAdmin && (!scopedBranchId || scopedBranchId === '__none__')) {
+      return res.status(403).json({ message: 'Access denied. Account is not assigned to a valid branch.' });
+    }
 
     // Enforce +2519XXXXXXXX phone validation server-side (guardian phone)
     // The UI sends guardian phone as personalDetails.phone (parentPhone).
@@ -501,8 +513,6 @@ const registerStudent = async (req, res) => {
       return res.status(400).json({ message: 'Email already exists' });
     }
 
-    const isSuperAdmin = req.user?.role === 'SuperAdmin' || (Array.isArray(req.user?.roles) && req.user.roles.includes('SuperAdmin'));
-
     // The class chosen from the dropdown is the source of truth. Resolve it now
     // and derive the grade from it; fall back to any grade sent in the body only
     // when no class was selected.
@@ -510,14 +520,18 @@ const registerStudent = async (req, res) => {
       if (!selectedClass) {
         return res.status(400).json({ message: 'Selected class was not found.' });
       }
-      // Branch isolation: Branch Admins are locked to their own branch.
+      // Branch isolation: Branch Admins (and branch-assigned Teachers) are locked to their own branch.
       // SuperAdmins manage all branches and can register students into any class.
-      if (!isSuperAdmin && resolvedBranchId && selectedClass.branchId !== resolvedBranchId) {
+      if (!hasAdminBranchAccess(req, selectedClass.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Selected class does not belong to your branch.' });
+      }
+      if (req.user?.role === 'Teacher' && req.user?.branchId && selectedClass.branchId && selectedClass.branchId !== req.user.branchId) {
         return res.status(403).json({ message: 'Access denied. Selected class does not belong to your branch.' });
       }
     }
 
-    const studentBranchId = selectedClass?.branchId || req.body.branchId || resolvedBranchId || null;
+    const studentBranchId = selectedClass?.branchId
+      || (isScopedAdmin ? scopedBranchId : (req.body.branchId || req.user?.branchId || process.env.DEFAULT_BRANCH_ID || null));
 
     const grade = selectedClass
       ? deriveGradeFromClassName(selectedClass.name)
@@ -527,11 +541,11 @@ const registerStudent = async (req, res) => {
       return res.status(400).json({ message: 'Please select a class for the student.' });
     }
 
-    const studentPassword = generatePassword();
+    const placeholderSecret = crypto.randomBytes(32).toString('hex');
 
-    // Fix 4: hash password + fetch fee settings + generate student ID all at once — saves ~300ms
+    // Hash unguessable placeholder password + fetch fee settings + generate student ID all at once
     const [hashedPassword, gradeSettings, studentId] = await Promise.all([
-      bcrypt.hash(studentPassword, 10),
+      bcrypt.hash(placeholderSecret, 10),
       findFeeForGrade(grade),
       getNextAvailableStudentId(),
     ]);
@@ -540,13 +554,14 @@ const registerStudent = async (req, res) => {
       return res.status(400).json({ message: `Registrar has not configured a fee for ${grade}. Please set the grade fee before registering.` });
     }
 
-    // Create User account
+    // Create inactive User account — student sets their own password via single-use activation link
     const user = await prisma.user.create({
       data: {
         name,
         email: normalizedStudentEmail || null,
         password: hashedPassword,
-        role: 'Student'
+        role: 'Student',
+        isActive: false,
       }
     });
 
@@ -632,10 +647,9 @@ const registerStudent = async (req, res) => {
       await attachStudentToGradeClass(student, grade);
     }
 
-    // Process all guardians sequentially (each depends on prior student state), but
-    // collect credentials first — emails are sent after the response (fire-and-forget).
+    // Process all guardians sequentially (each depends on prior student state),
+    // then issue single-use activation tokens (no plaintext passwords ever stored/returned).
     const guardianCredentials = [];
-    const emailTasks = []; // queued for after response
 
     for (const contact of guardianContacts) {
       const credentials = await upsertGuardianProfile({
@@ -644,14 +658,9 @@ const registerStudent = async (req, res) => {
         studentName: name,
       });
       guardianCredentials.push(credentials);
-
-      // Queue email tasks — do NOT await them here
-      if (credentials.email && credentials.password) {
-        emailTasks.push({ credentials, studentName: name });
-      }
     }
 
-    // Fix 5: fetch final student record while building the response (last parallel save)
+    // Fix 5: fetch final student record while building the response
     const finalStudent = await prisma.student.findUnique({
       where: { id: student.id }
     });
@@ -661,47 +670,112 @@ const registerStudent = async (req, res) => {
       _id: finalStudent.id
     };
 
-    // Only return guardian emails, no passwords shown to admin/teacher
-    const guardianEmailsForResponse = guardianCredentials.map(cred => ({
+    // Create single-use activation token for the student account
+    const studentActivationToken = await createActivationToken(prisma, {
+      userId: user.id,
+      role: 'Student',
+      email: normalizedStudentEmail || null,
+      identifier: finalStudent.studentId,
+    });
+    const studentActivationUrl = buildActivationUrl(studentActivationToken, req);
+
+    // Create single-use activation tokens for newly created guardian accounts and queue emails
+    const emailTasks = [];
+    let studentLinkAttachedToGuardian = false;
+
+    for (const cred of guardianCredentials) {
+      let guardianActivationUrl = null;
+      if (cred.isNewAccount) {
+        const gToken = await createActivationToken(prisma, {
+          userId: cred.userId,
+          role: 'Parent',
+          email: cred.email,
+          identifier: cred.parentId,
+        });
+        guardianActivationUrl = buildActivationUrl(gToken, req);
+      }
+
+      if (cred.email) {
+        const extraAccounts = [];
+        if (!normalizedStudentEmail && !studentLinkAttachedToGuardian) {
+          extraAccounts.push({
+            accountRole: 'Student',
+            accountIdentifier: finalStudent.studentId,
+            activationUrl: studentActivationUrl,
+          });
+          studentLinkAttachedToGuardian = true;
+        }
+        emailTasks.push({
+          to: cred.email,
+          recipientName: cred.fullName || 'Guardian',
+          studentName: name,
+          accountRole: 'Parent',
+          accountIdentifier: cred.parentId,
+          activationUrl: guardianActivationUrl,
+          extraAccounts,
+        });
+      }
+    }
+
+    if (normalizedStudentEmail) {
+      emailTasks.push({
+        to: normalizedStudentEmail,
+        recipientName: name,
+        studentName: name,
+        accountRole: 'Student',
+        accountIdentifier: finalStudent.studentId,
+        activationUrl: studentActivationUrl,
+        extraAccounts: [],
+      });
+    }
+
+    // Never expose passwords in API responses
+    const formattedGuardianCredentials = guardianCredentials.map(({ userId: _uId, isNewAccount, ...rest }) => ({
+      ...rest,
+      activationRequired: isNewAccount,
+      accountLinked: !isNewAccount,
+    }));
+
+    const guardianEmailsForResponse = formattedGuardianCredentials.map((cred) => ({
       fullName: cred.fullName,
       email: cred.email,
       relationship: cred.relationship,
       primary: cred.primary,
     }));
 
-    // Build the guardian email status synchronously based on what we already know
-    const guardianEmailStatus = guardianCredentials.map(cred => {
+    const guardianEmailStatus = formattedGuardianCredentials.map((cred) => {
       if (!cred.email) return { email: null, status: 'skipped', reason: 'missing guardian email' };
-      if (!cred.password) return { email: cred.email, status: 'skipped', reason: 'guardian already has an account' };
-      return { email: cred.email, status: 'queued' };
+      return {
+        email: cred.email,
+        status: 'queued',
+        ...(cred.accountLinked ? { reason: 'registration confirmation queued (existing guardian account linked)' } : {}),
+      };
     });
 
-    // Fix 5: respond immediately — emails are sent in the background after response is flushed
     res.status(201).json({
-      message: 'Student registered successfully',
+      message: 'Student registered successfully. Activation link sent via email.',
       student: responseStudent,
       feeInfo: `Your monthly tuition is ETB ${gradeSettings.amount}`,
       credentials: {
         studentId: finalStudent.studentId,
-        password: studentPassword,
+        activationRequired: true,
       },
-      guardianCredentials,
-      parentCredentials: guardianCredentials[0] || null,
+      guardianCredentials: formattedGuardianCredentials,
+      parentCredentials: formattedGuardianCredentials[0] || null,
       guardiansNotified: guardianEmailsForResponse,
       guardianEmailStatus,
     });
 
-    // Send guardian emails in the background — errors are logged but never block the response
-    for (const { credentials, studentName: sName } of emailTasks) {
-      sendGuardianCredentialsEmail(
-        credentials.email,
-        credentials.fullName || 'Guardian',
-        sName,
-        credentials.password
-      ).catch(err => console.error(`[registration] Failed to send guardian email to ${credentials.email}:`, err?.message || err));
+    // Send confirmation & activation emails in the background — errors are logged but never block the response
+    for (const task of emailTasks) {
+      sendAccountActivationEmail(task)
+        .catch((err) => console.error(`[registration] Failed to send activation email to ${task.to}:`, err?.message || err));
     }
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    if (error?.name === 'ZodError') {
+      return res.status(400).json({ message: error.errors?.[0]?.message || 'Invalid registration data.' });
+    }
+    return sendSafeError(res, error);
   }
 };
 
@@ -943,7 +1017,7 @@ const getStudents = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1054,7 +1128,7 @@ const getStudentSubjectSummaries = async (req, res) => {
       subjects: Array.from(subjectMap.values()).sort((left, right) => left.subjectName.localeCompare(right.subjectName)),
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1135,7 +1209,7 @@ const getStudentSubjectResults = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1264,7 +1338,7 @@ const getStudentPerformance = async (req, res) => {
       latestComment,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1288,7 +1362,7 @@ const setGradeFee = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1300,7 +1374,7 @@ const getGradeFees = async (req, res) => {
     const fees = await prisma.feeStructure.findMany();
     res.status(200).json(fees.map(f => ({ ...f, _id: f.id })));
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1359,7 +1433,7 @@ const getRegistrationClasses = async (req, res) => {
       }),
     );
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1518,7 +1592,7 @@ const updateStudent = async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1670,9 +1744,13 @@ const deleteStudent = async (req, res) => {
       }
     });
 
+    if (student.userId) {
+      await bumpUserSessionVersion(student.userId);
+    }
+
     res.status(200).json({ message: 'Student deleted successfully' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1681,26 +1759,51 @@ const deleteStudent = async (req, res) => {
 // @access  Private (Admin/SuperAdmin)
 const promoteStudent = async (req, res) => {
   try {
-    const { studentId, nextGrade, nextAcademicYearId, sectionId } = req.body;
+    const { studentId, nextGrade, nextAcademicYearId, sectionId } = req.body || {};
+
+    if (
+      !isNonEmptyString(studentId) ||
+      !isNonEmptyString(nextGrade) ||
+      !isNonEmptyString(nextAcademicYearId) ||
+      (sectionId !== undefined && sectionId !== null && sectionId !== '' && !isNonEmptyString(sectionId))
+    ) {
+      return res.status(400).json({
+        message: 'studentId, nextGrade, and nextAcademicYearId are required.'
+      });
+    }
+
+    const cleanStudentId = studentId.trim();
+    const cleanNextGrade = nextGrade.trim();
+    const cleanNextYearId = nextAcademicYearId.trim();
+    const cleanSectionId = isNonEmptyString(sectionId) ? sectionId.trim() : null;
 
     const student = await prisma.student.findUnique({
-      where: { id: studentId }
+      where: { id: cleanStudentId }
     });
     if (!student) return res.status(404).json({ message: 'Student not found.' });
 
-    if (req.user?.role !== 'SuperAdmin' && req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__') {
-      if (student.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
+    if (!hasAdminBranchAccess(req, student.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
+    }
+
+    if (cleanSectionId) {
+      const targetSection = await prisma.section.findUnique({
+        where: { id: cleanSectionId },
+        include: { class: { select: { branchId: true } } }
+      });
+      if (!targetSection) return res.status(404).json({ message: 'Target section not found.' });
+      if (!hasAdminBranchAccess(req, targetSection.class?.branchId) || (student.branchId && targetSection.class?.branchId && targetSection.class.branchId !== student.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Target section belongs to another branch.' });
       }
     }
 
     const nextYear = await prisma.academicYear.findUnique({
-      where: { id: nextAcademicYearId }
+      where: { id: cleanNextYearId }
     });
     if (!nextYear) return res.status(404).json({ message: 'Target academic year not found.' });
 
     const existingEnrollment = await prisma.enrollment.findFirst({
-      where: { studentId, academicYearId: nextAcademicYearId }
+      where: { studentId: cleanStudentId, academicYearId: cleanNextYearId }
     });
     if (existingEnrollment) {
       return res.status(400).json({ message: 'Student already has an enrollment/promotion record for this academic year.' });
@@ -1708,28 +1811,28 @@ const promoteStudent = async (req, res) => {
 
     const enrollment = await prisma.enrollment.create({
       data: {
-        studentId,
-        academicYearId: nextAcademicYearId,
-        grade: nextGrade,
-        sectionId: sectionId || null,
+        studentId: cleanStudentId,
+        academicYearId: cleanNextYearId,
+        grade: cleanNextGrade,
+        sectionId: cleanSectionId,
         status: 'Promoted'
       }
     });
 
     // Update current grade on student's permanent profile
     await prisma.student.update({
-      where: { id: studentId },
-      data: { grade: nextGrade }
+      where: { id: cleanStudentId },
+      data: { grade: cleanNextGrade }
     });
 
-    await attachStudentToGradeClass(student, nextGrade);
+    await attachStudentToGradeClass(student, cleanNextGrade);
 
     const { logActivity } = require('../middleware/auditLogger');
-    await logActivity(req.user._id, 'Promote Student', student.id, `Promoted student ${student.studentId} to Grade ${nextGrade} for year ${nextYear.year}`);
+    await logActivity(req.user._id, 'Promote Student', student.id, `Promoted student ${student.studentId} to Grade ${cleanNextGrade} for year ${nextYear.year}`);
 
     res.status(200).json({ message: 'Student promoted successfully', enrollment });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, { context: 'promoteStudent' });
   }
 };
 
@@ -1738,26 +1841,49 @@ const promoteStudent = async (req, res) => {
 // @access  Private (Admin/SuperAdmin)
 const repeatStudent = async (req, res) => {
   try {
-    const { studentId, targetAcademicYearId, sectionId } = req.body;
+    const { studentId, targetAcademicYearId, sectionId } = req.body || {};
+
+    if (
+      !isNonEmptyString(studentId) ||
+      !isNonEmptyString(targetAcademicYearId) ||
+      (sectionId !== undefined && sectionId !== null && sectionId !== '' && !isNonEmptyString(sectionId))
+    ) {
+      return res.status(400).json({
+        message: 'studentId and targetAcademicYearId are required.'
+      });
+    }
+
+    const cleanStudentId = studentId.trim();
+    const cleanTargetYearId = targetAcademicYearId.trim();
+    const cleanSectionId = isNonEmptyString(sectionId) ? sectionId.trim() : null;
 
     const student = await prisma.student.findUnique({
-      where: { id: studentId }
+      where: { id: cleanStudentId }
     });
     if (!student) return res.status(404).json({ message: 'Student not found.' });
 
-    if (req.user?.role !== 'SuperAdmin' && req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__') {
-      if (student.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
+    if (!hasAdminBranchAccess(req, student.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
+    }
+
+    if (cleanSectionId) {
+      const targetSection = await prisma.section.findUnique({
+        where: { id: cleanSectionId },
+        include: { class: { select: { branchId: true } } }
+      });
+      if (!targetSection) return res.status(404).json({ message: 'Target section not found.' });
+      if (!hasAdminBranchAccess(req, targetSection.class?.branchId) || (student.branchId && targetSection.class?.branchId && targetSection.class.branchId !== student.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Target section belongs to another branch.' });
       }
     }
 
     const year = await prisma.academicYear.findUnique({
-      where: { id: targetAcademicYearId }
+      where: { id: cleanTargetYearId }
     });
     if (!year) return res.status(404).json({ message: 'Target academic year not found.' });
 
     const existingEnrollment = await prisma.enrollment.findFirst({
-      where: { studentId, academicYearId: targetAcademicYearId }
+      where: { studentId: cleanStudentId, academicYearId: cleanTargetYearId }
     });
     if (existingEnrollment) {
       return res.status(400).json({ message: 'Student has an enrollment record for this academic year.' });
@@ -1765,10 +1891,10 @@ const repeatStudent = async (req, res) => {
 
     const enrollment = await prisma.enrollment.create({
       data: {
-        studentId,
-        academicYearId: targetAcademicYearId,
+        studentId: cleanStudentId,
+        academicYearId: cleanTargetYearId,
         grade: student.grade,
-        sectionId: sectionId || null,
+        sectionId: cleanSectionId,
         status: 'Repeated'
       }
     });
@@ -1778,7 +1904,7 @@ const repeatStudent = async (req, res) => {
 
     res.status(200).json({ message: 'Student set to repeat grade successfully', enrollment });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error, { context: 'repeatStudent' });
   }
 };
 
@@ -1797,10 +1923,8 @@ const setStudentStatus = async (req, res) => {
     });
     if (!student) return res.status(404).json({ message: 'Student not found.' });
 
-    if (req.user?.role !== 'SuperAdmin' && req.branchFilter && req.branchFilter.branchId && req.branchFilter.branchId !== '__none__') {
-      if (student.branchId !== req.branchFilter.branchId) {
-        return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
-      }
+    if (!hasAdminBranchAccess(req, student.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
     }
 
     if (enrollmentId) {
@@ -1810,12 +1934,16 @@ const setStudentStatus = async (req, res) => {
       });
     }
 
+    if (student.userId && ['Inactive', 'Transferred', 'Withdrawn', 'Suspended'].includes(status)) {
+      await bumpUserSessionVersion(student.userId);
+    }
+
     const { logActivity } = require('../middleware/auditLogger');
     await logActivity(req.user._id, 'Update Student Status', student.id, `Set student status to: ${status}`);
 
     res.status(200).json({ message: `Student status updated to ${status}.` });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1921,7 +2049,7 @@ const getStudentHistory = async (req, res) => {
       history
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -2017,7 +2145,7 @@ const getStudentTranscript = async (req, res) => {
       generatedAt: new Date()
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

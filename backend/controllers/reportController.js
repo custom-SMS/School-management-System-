@@ -1,4 +1,5 @@
 const prisma = require('../prisma');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const normalizeLabel = (value) => {
   const label = String(value ?? '').trim();
@@ -103,7 +104,7 @@ const getAcademicReport = async (req, res) => {
       gradePerformance,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -174,7 +175,7 @@ const getAttendanceReport = async (req, res) => {
       byClass,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -257,7 +258,7 @@ const getEnrollmentReport = async (req, res) => {
       byGender,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -332,7 +333,7 @@ const getFinancialReport = async (req, res) => {
       byGrade,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

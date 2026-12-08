@@ -25,7 +25,7 @@ describe('Student API & Validation Tests', () => {
   });
 
   describe('POST /api/students (Registration / Creation)', () => {
-    it('should reject student registration if payload is missing required attributes', async () => {
+    it('should reject unauthenticated student registration with 401', async () => {
       const res = await request(app)
         .post('/api/students')
         .send({
@@ -33,7 +33,7 @@ describe('Student API & Validation Tests', () => {
           grade: 'Grade 10'
         });
 
-      expect([400, 422, 500]).toContain(res.statusCode);
+      expect(res.statusCode).toBe(401);
     });
 
     it('should reject student registration if payload is missing required attributes', async () => {

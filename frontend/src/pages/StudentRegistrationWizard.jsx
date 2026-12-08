@@ -331,12 +331,12 @@ export default function StudentRegistrationWizard() {
                     <svg className="h-7 w-7" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" /></svg>
                   </div>
                   <h2 className="mt-4 text-xl font-black text-emerald-900">Student Registered!</h2>
-                  <p className="mt-1 text-sm text-emerald-800">Share these login credentials with the student and parent.</p>
+                  <p className="mt-1 text-sm text-emerald-800">Single-use account activation links have been sent to the registered email address(es).</p>
                   <div className="mx-auto mt-4 max-w-md rounded-xl border border-emerald-200 bg-white p-4 text-left text-sm">
                     <div className="rounded-lg border border-slate-200 p-3">
                       <div className="mb-2 text-xs font-black uppercase tracking-wide text-slate-500">Student Account</div>
                       <div className="flex justify-between py-1"><span className="font-semibold text-slate-500">Student ID</span><span className="font-mono font-bold">{credentials.studentId}</span></div>
-                      <div className="flex justify-between py-1"><span className="font-semibold text-slate-500">Password</span><span className="font-mono font-bold">{credentials.password}</span></div>
+                      <div className="flex justify-between py-1"><span className="font-semibold text-slate-500">Status</span><span className="font-semibold text-amber-700">Pending Email Activation</span></div>
                     </div>
 
                     {credentials.parentCredentials && (
@@ -346,11 +346,16 @@ export default function StudentRegistrationWizard() {
                         {credentials.parentCredentials.email && (
                           <div className="flex justify-between py-1"><span className="font-semibold text-slate-500">Email</span><span className="font-mono font-bold">{credentials.parentCredentials.email}</span></div>
                         )}
-                        <div className="flex justify-between py-1"><span className="font-semibold text-slate-500">Password</span><span className="font-mono font-bold">{credentials.parentCredentials.password || 'Existing password unchanged'}</span></div>
+                        <div className="flex justify-between py-1">
+                          <span className="font-semibold text-slate-500">Status</span>
+                          <span className="font-semibold text-emerald-700">
+                            {credentials.parentCredentials.activationRequired ? 'Pending Email Activation' : 'Existing Account Linked'}
+                          </span>
+                        </div>
                       </div>
                     )}
 
-                    <div className="mt-2 rounded-md bg-emerald-50 px-3 py-2 text-center text-sm font-semibold text-emerald-700">Please change the password after first login.</div>
+                    <div className="mt-2 rounded-md bg-emerald-50 px-3 py-2 text-center text-sm font-semibold text-emerald-700">The student and parent will set their own passwords using the activation email link.</div>
                   </div>
                   <button onClick={() => { setForm(blank); setCredentials(null); setEmailStatus([]); setStepIdx(0); }} className="mt-6 rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-bold text-white">Register Another</button>
 

@@ -1,6 +1,8 @@
 const prisma = require('../prisma');
 const { getActiveAcademicYear } = require('../utils/academicYear');
 const { ensureHomeroomAssignmentAllowed, resolveClassHomeroomTeacherId } = require('../utils/homeroomGuard');
+const { isBranchScopedAdmin, hasAdminBranchAccess } = require('../utils/branchAuth');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const getAssignmentOptions = async (req, res) => {
   try {
@@ -154,7 +156,7 @@ const getAssignmentOptions = async (req, res) => {
       unassignedClassSubjects: dynamicUnassignedClassSubjects
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -198,6 +200,19 @@ const createAssignment = async (req, res) => {
     }
     if (branchId && teacher.branchId !== branchId) {
       return res.status(403).json({ message: 'Access denied. Teacher belongs to another branch.' });
+    }
+
+    if (subjectId) {
+      const subject = await prisma.subject.findUnique({
+        where: { id: subjectId },
+        select: { id: true, branchId: true }
+      });
+      if (!subject) {
+        return res.status(404).json({ message: 'Subject not found' });
+      }
+      if (subject.branchId && !hasAdminBranchAccess(req, subject.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Subject belongs to another branch.' });
+      }
     }
 
     // Get the active academic year
@@ -467,7 +482,7 @@ const createAssignment = async (req, res) => {
 
     res.status(201).json({ message: 'Teacher assignment saved successfully', assignments });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -585,7 +600,7 @@ const getMyAssignments = async (req, res) => {
 
     res.json(responseAssignments);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -686,7 +701,7 @@ const getAllAssignments = async (req, res) => {
 
     res.json(responseAssignments);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -700,11 +715,15 @@ const removeHomeRoomAssignment = async (req, res) => {
 
     const klass = await prisma.class.findUnique({
       where: { id: classId },
-      select: { id: true, name: true, teacherId: true }
+      select: { id: true, name: true, teacherId: true, branchId: true }
     });
 
     if (!klass) {
       return res.status(404).json({ message: 'Class not found' });
+    }
+
+    if (!hasAdminBranchAccess(req, klass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
     }
 
     const previousTeacherId = klass.teacherId;
@@ -745,7 +764,7 @@ const removeHomeRoomAssignment = async (req, res) => {
       clearedSections: clearedSections.count
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -754,11 +773,29 @@ const deleteAssignment = async (req, res) => {
     const { id } = req.params;
 
     const assignment = await prisma.teacherAssignment.findUnique({
-      where: { id }
+      where: { id },
+      include: {
+        class: { select: { id: true, branchId: true } },
+        teacher: { select: { id: true, branchId: true } }
+      }
     });
 
     if (!assignment) {
       return res.status(404).json({ message: 'Assignment not found.' });
+    }
+
+    if (isBranchScopedAdmin(req)) {
+      const hasClassScope = Boolean(assignment.class);
+      const hasTeacherScope = Boolean(assignment.teacher);
+      if (!hasClassScope && !hasTeacherScope) {
+        return res.status(403).json({ message: 'Access denied. Assignment branch ownership could not be verified.' });
+      }
+      if (hasClassScope && !hasAdminBranchAccess(req, assignment.class.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Assignment class belongs to another branch.' });
+      }
+      if (hasTeacherScope && !hasAdminBranchAccess(req, assignment.teacher.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Assignment teacher belongs to another branch.' });
+      }
     }
 
     await prisma.$transaction(async (tx) => {
@@ -794,7 +831,7 @@ const deleteAssignment = async (req, res) => {
     return res.status(200).json({ message: 'Teacher assignment deleted successfully.' });
   } catch (error) {
     console.error('Error deleting assignment:', error);
-    return res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 

@@ -2,6 +2,8 @@ const prisma = require('../prisma');
 const { logActivity } = require('../middleware/auditLogger');
 const { sendNotification } = require('./notificationController');
 const { checkHistoricalAccess } = require('../utils/historicalCorrection');
+const { getAdminBranchScope, isBranchScopedAdmin, hasAdminBranchAccess } = require('../utils/branchAuth');
+const { sendSafeError } = require('../utils/errorHandler');
 
 const normalizeLabel = (value) => String(value ?? '').trim() || 'Unassigned';
 
@@ -132,7 +134,7 @@ const resolveStudentGradeCompleteness = async (academicYearId, semesterId, stude
   return resultMap;
 };
 
-const recompileReportCardsForStudents = async (academicYearId, semesterId, targetStudentIds = null) => {
+const recompileReportCardsForStudents = async (academicYearId, semesterId, targetStudentIds = null, branchId = null) => {
   if (!semesterId) {
     semesterId = await resolveActiveSemesterId();
   }
@@ -146,6 +148,9 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
   if (Array.isArray(targetStudentIds) && targetStudentIds.length > 0) {
     enrollmentsWhere.studentId = { in: targetStudentIds };
   }
+  if (branchId) {
+    enrollmentsWhere.student = { branchId };
+  }
 
   const gradingSetting = await prisma.systemSetting.findUnique({ where: { key: 'grading' }, select: { value: true } });
   const passMark = Number(parseSettingValue(gradingSetting?.value, {}).passMark || 50);
@@ -158,6 +163,9 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
   };
   if (Array.isArray(targetStudentIds) && targetStudentIds.length > 0) {
     gradesWhere.studentId = { in: targetStudentIds };
+  }
+  if (branchId) {
+    gradesWhere.student = { branchId };
   }
 
   const [enrollments, allGrades, attendanceRecords, sem1Reports] = await Promise.all([
@@ -176,6 +184,7 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
         ...(Array.isArray(targetStudentIds) && targetStudentIds.length > 0
           ? { studentId: { in: targetStudentIds } }
           : {}),
+        ...(branchId ? { student: { branchId } } : {}),
         attendance: { academicYearId },
       },
       select: { studentId: true, status: true },
@@ -184,7 +193,12 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
     isSemester2
       ? prisma.semester.findFirst({ where: { academicYearId, order: 1 }, select: { id: true } }).then(sem1 =>
           sem1 ? prisma.reportCard.findMany({
-            where: { academicYearId, semesterId: sem1.id, ...(Array.isArray(targetStudentIds) && targetStudentIds.length > 0 ? { studentId: { in: targetStudentIds } } : {}) },
+            where: {
+              academicYearId,
+              semesterId: sem1.id,
+              ...(Array.isArray(targetStudentIds) && targetStudentIds.length > 0 ? { studentId: { in: targetStudentIds } } : {}),
+              ...(branchId ? { student: { branchId } } : {}),
+            },
             select: { studentId: true, averageScore: true },
           }) : []
         )
@@ -373,6 +387,11 @@ const compileReportCards = async (req, res) => {
 
     if (!academicYearId) return res.status(400).json({ message: 'academicYearId is required.' });
 
+    const { scoped, branchId } = getAdminBranchScope(req);
+    if (scoped && (!branchId || branchId === '__none__')) {
+      return res.status(403).json({ message: 'Access denied. Admin account is not assigned to a valid branch.' });
+    }
+
     // Resolve semesterId from active semester when not supplied
     if (!semesterId) {
       semesterId = await resolveActiveSemesterId();
@@ -391,7 +410,7 @@ const compileReportCards = async (req, res) => {
       return res.status(400).json({ message: 'Semester does not belong to this academic year.' });
     }
 
-    await recompileReportCardsForStudents(academicYearId, semesterId);
+    await recompileReportCardsForStudents(academicYearId, semesterId, null, scoped ? branchId : null);
 
     await logActivity(
       req.user._id,
@@ -403,7 +422,7 @@ const compileReportCards = async (req, res) => {
       message: `Successfully compiled ${semester.name} report cards.`,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -425,6 +444,17 @@ const getReportCard = async (req, res) => {
     // Students and Parents cannot view report cards — admin only
     if (['Student', 'Parent'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Report cards can only be viewed and printed by Admin. Please contact your school administration.' });
+    }
+
+    if (isBranchScopedAdmin(req)) {
+      const targetStudent = await prisma.student.findUnique({
+        where: { id: studentId },
+        select: { id: true, branchId: true },
+      });
+      if (!targetStudent) return res.status(404).json({ message: 'Student not found.' });
+      if (!hasAdminBranchAccess(req, targetStudent.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
+      }
     }
 
     // For Teacher role: verify authorization (parallel with main fetch below)
@@ -536,7 +566,7 @@ const getReportCard = async (req, res) => {
 
     res.status(200).json({ reportCard: enrichedReportCard, grades });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -550,11 +580,17 @@ const publishReportCards = async (req, res) => {
     const { academicYearId, semesterId } = req.body;
     if (!academicYearId) return res.status(400).json({ message: 'academicYearId is required.' });
 
+    const { scoped, branchId } = getAdminBranchScope(req);
+    if (scoped && (!branchId || branchId === '__none__')) {
+      return res.status(403).json({ message: 'Access denied. Admin account is not assigned to a valid branch.' });
+    }
+
     const year = await prisma.academicYear.findUnique({ where: { id: academicYearId } });
     if (!year) return res.status(404).json({ message: 'Academic year not found.' });
 
     const where = { academicYearId };
     if (semesterId) where.semesterId = semesterId;
+    if (scoped) where.student = { branchId };
 
     await prisma.reportCard.updateMany({
       where,
@@ -565,7 +601,7 @@ const publishReportCards = async (req, res) => {
     await logActivity(req.user._id, 'Publish Report Cards', academicYearId, `Published all report cards for ${year.year}${semLabel}`);
     res.status(200).json({ message: `Successfully published report cards for ${year.year}.` });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -579,8 +615,14 @@ const unpublishReportCards = async (req, res) => {
     const { academicYearId, semesterId } = req.body;
     if (!academicYearId) return res.status(400).json({ message: 'academicYearId is required.' });
 
+    const { scoped, branchId } = getAdminBranchScope(req);
+    if (scoped && (!branchId || branchId === '__none__')) {
+      return res.status(403).json({ message: 'Access denied. Admin account is not assigned to a valid branch.' });
+    }
+
     const where = { academicYearId };
     if (semesterId) where.semesterId = semesterId;
+    if (scoped) where.student = { branchId };
 
     await prisma.reportCard.updateMany({
       where,
@@ -590,7 +632,7 @@ const unpublishReportCards = async (req, res) => {
     await logActivity(req.user._id, 'Unpublish Report Cards', academicYearId, `Unpublished all report cards for year ${academicYearId}`);
     res.status(200).json({ message: 'Report cards unpublished.' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -600,8 +642,15 @@ const togglePublishOne = async (req, res) => {
     const { id } = req.params;
     const { published } = req.body;
 
-    const rc = await prisma.reportCard.findUnique({ where: { id } });
+    const rc = await prisma.reportCard.findUnique({
+      where: { id },
+      include: { student: { select: { id: true, branchId: true } } },
+    });
     if (!rc) return res.status(404).json({ message: 'Report card not found.' });
+
+    if (!hasAdminBranchAccess(req, rc.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Report card belongs to another branch.' });
+    }
 
     const updated = await prisma.reportCard.update({
       where: { id },
@@ -615,7 +664,7 @@ const togglePublishOne = async (req, res) => {
       `${published ? 'Published' : 'Unpublished'} report card ${id}`);
     res.status(200).json(updated);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -630,6 +679,10 @@ const updateReportComments = async (req, res) => {
       include: { student: { include: { classes: { select: { id: true } } } } },
     });
     if (!existing) return res.status(404).json({ message: 'Report card not found.' });
+
+    if (!hasAdminBranchAccess(req, existing.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Report card belongs to another branch.' });
+    }
 
     // Enforce historical access check
     const histCheck = await checkHistoricalAccess(req, existing.academicYearId);
@@ -662,7 +715,7 @@ const updateReportComments = async (req, res) => {
     await logActivity(getActorId(req), 'Update Report Card Comments', id, `Updated comments on report card: ${id}`);
     res.status(200).json(reportCard);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -672,8 +725,15 @@ const updateHomeroomReview = async (req, res) => {
     const { id } = req.params;
     const { homeroomRemarks, conductGrade, promotionStatus } = req.body;
 
-    const rc = await prisma.reportCard.findUnique({ where: { id } });
+    const rc = await prisma.reportCard.findUnique({
+      where: { id },
+      include: { student: { select: { id: true, branchId: true } } },
+    });
     if (!rc) return res.status(404).json({ message: 'Report card not found.' });
+
+    if (!hasAdminBranchAccess(req, rc.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Report card belongs to another branch.' });
+    }
 
     // Enforce historical access check
     const histCheck = await checkHistoricalAccess(req, rc.academicYearId);
@@ -701,7 +761,7 @@ const updateHomeroomReview = async (req, res) => {
     await logActivity(getActorId(req), 'Update Homeroom Review', id, `Updated homeroom review for report card ${id}`);
     res.status(200).json(updated);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -713,6 +773,28 @@ const submitToAdmin = async (req, res) => {
       return res.status(400).json({ message: 'reportCardIds array is required.' });
     }
 
+    const targetCards = await prisma.reportCard.findMany({
+      where: { id: { in: reportCardIds } },
+      select: {
+        id: true,
+        studentId: true,
+        academicYearId: true,
+        semesterId: true,
+        student: { select: { id: true, branchId: true } },
+      },
+    });
+
+    if (targetCards.length === 0) {
+      return res.status(404).json({ message: 'No matching report cards found.' });
+    }
+
+    if (isBranchScopedAdmin(req)) {
+      const hasUnauthorizedCard = targetCards.some((c) => !hasAdminBranchAccess(req, c.student?.branchId));
+      if (hasUnauthorizedCard) {
+        return res.status(403).json({ message: 'Access denied. One or more report cards belong to another branch.' });
+      }
+    }
+
     // For Teacher role, verify the requesting teacher is the homeroom teacher
     // for the class(es) that own the submitted report cards
     if (req.user.role === 'Teacher') {
@@ -721,18 +803,8 @@ const submitToAdmin = async (req, res) => {
         return res.status(404).json({ message: 'Teacher profile not found.' });
       }
 
-      // Fetch the report cards to determine which students/classes they belong to
-      const cards = await prisma.reportCard.findMany({
-        where: { id: { in: reportCardIds } },
-        select: { studentId: true, academicYearId: true, semesterId: true },
-      });
-
-      if (cards.length === 0) {
-        return res.status(404).json({ message: 'No matching report cards found.' });
-      }
-
       // For each card, verify the teacher is the homeroom teacher for that student's class/section
-      for (const card of cards) {
+      for (const card of targetCards) {
         const enrollment = await prisma.enrollment.findFirst({
           where: { studentId: card.studentId, academicYearId: card.academicYearId },
           include: { section: true },
@@ -753,11 +825,6 @@ const submitToAdmin = async (req, res) => {
         }
       }
     }
-
-    const targetCards = await prisma.reportCard.findMany({
-      where: { id: { in: reportCardIds } },
-      select: { id: true, studentId: true, academicYearId: true, semesterId: true }
-    });
 
     const studentIds = [...new Set(targetCards.map(c => c.studentId))];
     const academicYearId = targetCards[0]?.academicYearId;
@@ -796,7 +863,7 @@ const submitToAdmin = async (req, res) => {
       `Submitted ${reportCardIds.length} report card(s) for admin review`);
     res.status(200).json({ message: `${reportCardIds.length} report card(s) submitted to Admin for review.` });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -815,6 +882,10 @@ const setPromotionStatus = async (req, res) => {
       include: { student: { include: { classes: true } } },
     });
     if (!reportCard) return res.status(404).json({ message: 'Report card not found.' });
+
+    if (!hasAdminBranchAccess(req, reportCard.student?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Report card belongs to another branch.' });
+    }
 
     // Enforce historical access check
     const histCheck = await checkHistoricalAccess(req, reportCard.academicYearId);
@@ -848,7 +919,7 @@ const setPromotionStatus = async (req, res) => {
     await logActivity(getActorId(req), 'Set Promotion Status', id, `Set promotion status to ${promotionStatus}`);
     res.status(200).json(updated);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -879,6 +950,9 @@ const getReportCardsByClass = async (req, res) => {
     let actualClassId = classId;
 
     if (sectionData) {
+      if (!hasAdminBranchAccess(req, sectionData.class?.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Section belongs to another branch.' });
+      }
       // It's a section - use section students through enrollments
       studentIds = sectionData.enrollments.map((e) => e.studentId);
       actualClassId = sectionData.classId;
@@ -889,6 +963,9 @@ const getReportCardsByClass = async (req, res) => {
         include: { students: true },
       });
       if (!classData) return res.status(404).json({ message: 'Class not found' });
+      if (!hasAdminBranchAccess(req, classData.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Class belongs to another branch.' });
+      }
       studentIds = classData.students.map((s) => s.id);
     }
 
@@ -913,7 +990,7 @@ const getReportCardsByClass = async (req, res) => {
 
     res.status(200).json(reportCards);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -923,6 +1000,17 @@ const upsertHomeroomReview = async (req, res) => {
 
     if (!studentId || !academicYearId) {
       return res.status(400).json({ message: 'studentId and academicYearId are required.' });
+    }
+
+    const targetStudent = await prisma.student.findUnique({
+      where: { id: studentId },
+      select: { id: true, branchId: true },
+    });
+    if (!targetStudent) {
+      return res.status(404).json({ message: 'Student not found.' });
+    }
+    if (!hasAdminBranchAccess(req, targetStudent.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
     }
 
     // Enforce historical access check
@@ -1099,7 +1187,7 @@ const upsertHomeroomReview = async (req, res) => {
 
     res.status(200).json(freshRc || rc);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1339,6 +1427,10 @@ const getDynamicReportCard = async (req, res) => {
 
     if (!student) {
       return res.status(404).json({ message: 'Student not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, student.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
     }
 
     const enrollment = student.enrollments[0] || null;
@@ -1621,7 +1713,7 @@ const getDynamicReportCard = async (req, res) => {
     });
   } catch (error) {
     console.error('getDynamicReportCard error:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
@@ -1646,6 +1738,30 @@ const updateDynamicReportCard = async (req, res) => {
 
     if (!studentId || !academicYearId) {
       return res.status(400).json({ message: 'studentId and academicYearId are required.' });
+    }
+
+    const targetStudent = await prisma.student.findUnique({
+      where: { id: studentId },
+      select: { id: true, branchId: true },
+    });
+    if (!targetStudent) {
+      return res.status(404).json({ message: 'Student not found.' });
+    }
+    if (!hasAdminBranchAccess(req, targetStudent.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
+    }
+
+    if (promotedToClassId) {
+      const targetPromotedClass = await prisma.class.findUnique({
+        where: { id: promotedToClassId },
+        select: { id: true, branchId: true },
+      });
+      if (!targetPromotedClass) {
+        return res.status(404).json({ message: 'Promoted target class not found.' });
+      }
+      if (!hasAdminBranchAccess(req, targetPromotedClass.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Promoted target class belongs to another branch.' });
+      }
     }
 
     if (promotionStatus && !['Promoted', 'Not Promoted', 'Conditional Promotion', 'Pending'].includes(promotionStatus)) {
@@ -1748,7 +1864,7 @@ const updateDynamicReportCard = async (req, res) => {
     res.status(200).json({ message: 'Report card updated successfully.', reportCard: updatedCard });
   } catch (error) {
     console.error('updateDynamicReportCard error:', error);
-    res.status(500).json({ message: error.message });
+    return sendSafeError(res, error);
   }
 };
 
