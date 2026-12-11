@@ -61,13 +61,14 @@ export default function GradeSpreadsheet() {
 
   // Load the active grading structure so the weights match the backend computation.
   useEffect(() => {
+    const branchId = selectedClass?.branchId;
     axios
-      .get('/classroom/grading-structure')
+      .get('/classroom/grading-structure', branchId ? { params: { branchId } } : undefined)
       .then((res) => {
         if (res.data?.components) setGradingConfig({ components: res.data.components });
       })
       .catch(() => { });
-  }, []);
+  }, [selectedClass?.branchId]);
 
   useEffect(() => {
     const loadClasses = async () => {

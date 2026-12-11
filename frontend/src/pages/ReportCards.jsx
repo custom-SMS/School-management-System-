@@ -30,7 +30,7 @@ function WorkflowBadge({ status }) {
 
 export default function ReportCards() {
   const { branding, logoUrl, grading } = useSettings();
-  const { activeSemester } = useBranch();
+  const { activeSemester, selectedBranchId } = useBranch();
   const { user } = useAuth();
   const isSuperAdmin = user?.role === 'SuperAdmin';
 
@@ -192,18 +192,19 @@ export default function ReportCards() {
       const payload = r.data;
       setStudents(Array.isArray(payload) ? payload : (payload?.students || []));
     }).catch(console.error);
+  }, []);
 
-    // Classes are loaded by the selectedYear-dependent useEffect below
-
-    // Load grading structure configured in SuperAdmin Settings
-    axios.get('/classroom/grading-structure')
+  // Load grading structure configured for the selected class/branch (falls back to school default)
+  useEffect(() => {
+    const branchId = currentClass?.branchId || selectedBranchId || null;
+    axios.get('/classroom/grading-structure', branchId ? { params: { branchId } } : undefined)
       .then((r) => {
         if (r.data?.components && Array.isArray(r.data.components) && r.data.components.length > 0) {
           setGradingComponents(r.data.components);
         }
       })
       .catch(() => { /* use defaults */ });
-  }, []);
+  }, [currentClass?.branchId, selectedBranchId]);
 
   // Load class-level cards when target class/section, year, or semester changes
   useEffect(() => {

@@ -4,6 +4,7 @@ const { sendNotification } = require('./notificationController');
 const { checkHistoricalAccess } = require('../utils/historicalCorrection');
 const { getAdminBranchScope, isBranchScopedAdmin, hasAdminBranchAccess } = require('../utils/branchAuth');
 const { sendSafeError } = require('../utils/errorHandler');
+const { resolveGradingPassMark } = require('../utils/gradingStructure');
 
 const normalizeLabel = (value) => String(value ?? '').trim() || 'Unassigned';
 
@@ -152,8 +153,10 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
     enrollmentsWhere.student = { branchId };
   }
 
-  const gradingSetting = await prisma.systemSetting.findUnique({ where: { key: 'grading' }, select: { value: true } });
-  const passMark = Number(parseSettingValue(gradingSetting?.value, {}).passMark || 50);
+  const passMark = await resolveGradingPassMark(prisma, {
+    academicYearId,
+    branchId: branchId || null,
+  });
 
   // ── Fetch all data in parallel ──────────────────────────────────────────────
   const gradesWhere = {
@@ -1254,9 +1257,10 @@ const compileClassReportCards = async (academicYearId, semesterId, classId, modi
 
   const studentIds = allStudentIds;
 
-  const gradingSetting = await prisma.systemSetting.findUnique({ where: { key: 'grading' } });
-  const gradingSettings = parseSettingValue(gradingSetting?.value, {});
-  const passMark = Number(gradingSettings.passMark || 50);
+  const passMark = await resolveGradingPassMark(prisma, {
+    academicYearId,
+    branchId: klass.branchId || null,
+  });
 
   const [completenessMap, attendanceRecords] = await Promise.all([
     resolveStudentGradeCompleteness(academicYearId, semesterId, studentIds, enrollments),
