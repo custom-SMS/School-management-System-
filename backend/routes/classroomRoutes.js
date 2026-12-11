@@ -52,11 +52,12 @@ const {
   approveGrades,
    unlockAttendance,
    setGradingStructure,
-   getGradingStructure
+   getGradingStructure,
+   resetBranchGradingStructure
 
 } = require('../controllers/classroomController');
 
-const { verifyToken, checkRole, injectBranchFilter } = require('../middleware/authMiddleware');
+const { verifyToken, checkRole, checkScope, injectBranchFilter } = require('../middleware/authMiddleware');
 
 
 
@@ -681,7 +682,8 @@ router.patch('/attendance/:id/unlock', verifyToken, checkRole(['SuperAdmin']), i
 
  */
 
-router.post('/grading-structure', verifyToken, checkRole(['SuperAdmin']), invalidateResource('classrooms'), setGradingStructure);
+router.post('/grading-structure', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin', 'BranchAdmin'], allowedRoles: ['SuperAdmin'] }), injectBranchFilter, invalidateResource('classrooms'), setGradingStructure);
+router.delete('/grading-structure', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin', 'BranchAdmin'], allowedRoles: ['SuperAdmin'] }), injectBranchFilter, invalidateResource('classrooms'), resetBranchGradingStructure);
 
 
 
@@ -711,7 +713,7 @@ router.post('/grading-structure', verifyToken, checkRole(['SuperAdmin']), invali
 
  */
 
-router.get('/grading-structure', verifyToken, setCacheResource('classrooms'), globalCacheMiddleware, getGradingStructure);
+router.get('/grading-structure', verifyToken, injectBranchFilter, setCacheResource('classrooms'), globalCacheMiddleware, getGradingStructure);
 
 
 // Class Subject Management

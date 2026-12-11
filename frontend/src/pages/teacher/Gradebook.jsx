@@ -97,10 +97,14 @@ export default function Gradebook() {
 
 
   useEffect(() => {
-
-    axios.get('/classroom/grading-structure').then((r) => { if (r.data?.components) setGradingConfig({ components: r.data.components }); }).catch(() => { });
-
-  }, []);
+    const branchId = selectedClass?.branchId;
+    axios
+      .get('/classroom/grading-structure', branchId ? { params: { branchId } } : undefined)
+      .then((r) => {
+        if (r.data?.components) setGradingConfig({ components: r.data.components });
+      })
+      .catch(() => {});
+  }, [selectedClass?.branchId]);
 
 
 

@@ -8,6 +8,7 @@ const { getAdminBranchScope, hasAdminBranchAccess } = require('../utils/branchAu
 const { createActivationToken, buildActivationUrl } = require('../utils/activationToken');
 const { sendSafeError } = require('../utils/errorHandler');
 const { bumpUserSessionVersion } = require('../utils/sessionRevocation');
+const { resolveGradingStructure } = require('../utils/gradingStructure');
 
 const resolveGradeSubjectName = (grade) => {
   if (!grade) return 'Subject';
@@ -1031,10 +1032,11 @@ const getStudentSubjectSummaries = async (req, res) => {
     const selectedYear = await getActiveAcademicYear({ selectedAcademicYear: req.selectedAcademicYear });
     if (!selectedYear) return res.status(404).json({ message: 'No active academic year found.' });
 
-    // Fetch active grading weights so we recalculate correctly on read
-    const gradingStructure = await prisma.gradingStructure.findFirst({
-      where: { isActive: true, academicYearId: selectedYear.id }
-    }) || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
+    // Fetch active grading weights for the student's branch (falling back to school-wide default)
+    const gradingStructure = (await resolveGradingStructure(prisma, {
+      academicYearId: selectedYear.id,
+      branchId: student.branchId || null,
+    })) || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
 
     const componentDefs = [
       ['quiz', gradingStructure.quizWeight],
@@ -1144,10 +1146,11 @@ const getStudentSubjectResults = async (req, res) => {
     const selectedYear = await getActiveAcademicYear({ selectedAcademicYear: req.selectedAcademicYear });
     if (!selectedYear) return res.status(404).json({ message: 'No active academic year found.' });
 
-    // Fetch active grading weights
-    const gradingStructure = await prisma.gradingStructure.findFirst({
-      where: { isActive: true, academicYearId: selectedYear.id }
-    }) || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
+    // Fetch active grading weights for the student's branch (falling back to school-wide default)
+    const gradingStructure = (await resolveGradingStructure(prisma, {
+      academicYearId: selectedYear.id,
+      branchId: student.branchId || null,
+    })) || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
 
     const grades = await prisma.grade.findMany({
       where: { studentId: student.id, academicYearId: selectedYear.id },

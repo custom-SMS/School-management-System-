@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import axios from '../api/axios';
 import { useAuth } from '../hooks/useAuth';
 import { useSettings } from '../hooks/useSettings';
@@ -97,6 +97,12 @@ const CloseIcon = () => (
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
   </svg>
 );
+const SettingsIcon = () => (
+  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+  </svg>
+);
 
 const navItems = [
   { to: '/admin/dashboard', label: 'Dashboard', icon: <DashboardIcon /> },
@@ -122,11 +128,22 @@ export default function AdminLayout({ children, pageTitle = 'Dashboard', searchP
   const { user, logout, permissions = [] } = useAuth();
   const { branding, logoUrl } = useSettings();
   const navigate = useNavigate();
+  const location = useLocation();
   const notificationsRef = useRef(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
+  const canManageGrading =
+    user?.role === 'SuperAdmin' || ['SchoolAdmin', 'BranchAdmin'].includes(user?.scopeType);
+  const isSettingsRoute =
+    location.pathname.startsWith('/admin/grading-structure') ||
+    location.pathname.startsWith('/admin/settings');
+  const [settingsOpen, setSettingsOpen] = useState(isSettingsRoute);
   const safeNotifications = Array.isArray(notifications) ? notifications : [];
+
+  useEffect(() => {
+    if (isSettingsRoute) setSettingsOpen(true);
+  }, [isSettingsRoute]);
 
   const handleLogout = async () => {
     await logout();
@@ -180,9 +197,13 @@ export default function AdminLayout({ children, pageTitle = 'Dashboard', searchP
     .toUpperCase();
   const unreadCount = safeNotifications.filter((n) => !n.read).length;
 
-  const filteredNavItems = navItems.filter((item) =>
-    !item.permission || permissions.includes('*') || permissions.includes(item.permission)
-  );
+  const filteredNavItems = navItems.filter((item) => {
+    const hasPermission =
+      !item.permission || permissions.includes('*') || permissions.includes(item.permission);
+    const hasScope =
+      !item.scopes || user?.role === 'SuperAdmin' || item.scopes.includes(user?.scopeType);
+    return hasPermission && hasScope;
+  });
 
   return (
     <div className="flex min-h-screen bg-[#e7eff3] font-sans text-[#203e4f]">
@@ -221,7 +242,7 @@ export default function AdminLayout({ children, pageTitle = 'Dashboard', searchP
             {branding?.institutionNameEn || 'School Management System'}
           </h2>
           <p className="text-[10px] font-extrabold uppercase tracking-widest text-[#9bbcc9] mt-0.5 text-center">
-            Branch Admin
+            {user?.scopeType === 'SchoolAdmin' ? 'School Admin' : 'Branch Admin'}
           </p>
 
         </div>
@@ -255,6 +276,66 @@ export default function AdminLayout({ children, pageTitle = 'Dashboard', searchP
               }}
             </NavLink>
           ))}
+
+          {canManageGrading && (
+            <div className="pt-2 mt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen((open) => !open)}
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-200 ${
+                  isSettingsRoute
+                    ? 'bg-[#2a4e63] text-white'
+                    : 'text-[#d3e5ed] hover:bg-[#2a4e63] hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <span className="text-[#8daec0]">
+                    <SettingsIcon />
+                  </span>
+                  <span className="truncate">Settings</span>
+                </span>
+                <svg
+                  className={`w-4 h-4 text-[#8daec0] transition-transform duration-200 ${
+                    settingsOpen ? 'rotate-180' : ''
+                  }`}
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+
+              {settingsOpen && (
+                <div className="mt-1 pl-4 space-y-1">
+                  <NavLink
+                    to="/admin/grading-structure"
+                    onClick={() => setMobileOpen(false)}
+                    className={({ isActive }) => {
+                      const isItemActive = isActive || location.pathname.startsWith('/admin/grading-structure');
+                      return `w-full flex items-center gap-3 px-3.5 py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-200 ${
+                        isItemActive
+                          ? 'bg-white text-[#203e4f] shadow-lg font-bold translate-x-1'
+                          : 'text-[#d3e5ed] hover:bg-[#2a4e63] hover:text-white'
+                      }`;
+                    }}
+                  >
+                    {({ isActive }) => {
+                      const isItemActive = isActive || location.pathname.startsWith('/admin/grading-structure');
+                      return (
+                        <>
+                          <span className={isItemActive ? 'text-[#203e4f]' : 'text-[#8daec0]'}>
+                            <GradeIcon />
+                          </span>
+                          <span className="truncate">Grading Structure</span>
+                        </>
+                      );
+                    }}
+                  </NavLink>
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {/* Bottom User Profile Card */}

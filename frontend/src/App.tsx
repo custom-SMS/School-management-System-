@@ -38,6 +38,7 @@ import WebsiteCms from "./pages/superadmin/WebsiteCms";
 // Admin
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminGrades from "./pages/admin/AdminGrades";
+import GradingStructure from "./pages/admin/GradingStructure";
 import RegisterStudent from "./pages/StudentRegistrationWizard";
 import Students from "./pages/Students";
 import Teachers from "./pages/Teachers";
@@ -337,6 +338,18 @@ function App() {
                     <AdminGrades />
                   </ProtectedRoute>
                 }
+              />
+              <Route
+                path="/admin/grading-structure"
+                element={
+                  <ProtectedRoute allowedRoles={["Admin", "SuperAdmin"]} allowedScopes={["SchoolAdmin", "BranchAdmin"]}>
+                    <GradingStructure />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/settings"
+                element={<Navigate to="/admin/grading-structure" replace />}
               />
               <Route
                 path="/admin/students"

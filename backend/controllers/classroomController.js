@@ -20,6 +20,11 @@ const { GRADE_ORDER } = require('../utils/gradeOrder');
 
 const { getActiveAcademicYear } = require('../utils/academicYear');
 const { sendSafeError } = require('../utils/errorHandler');
+const {
+  resolveRequestedBranchId,
+  validateTargetBranchAccess,
+  resolveGradingStructure,
+} = require('../utils/gradingStructure');
 
 const getSelectedYear = async (req, branchId = null) => {
   if (req?.selectedAcademicYear) return req.selectedAcademicYear;
@@ -846,11 +851,19 @@ const saveGrades = async (req, res) => {
       return res.status(studentValidation.status).json({ message: studentValidation.message });
     }
 
-    // Fetch active grading structure weights for the class's branch
-    const weights = await prisma.gradingStructure.findFirst({
-      where: { isActive: true, branchId: klass?.branchId || undefined }
-    }) || await prisma.gradingStructure.findFirst({ where: { isActive: true } })
-      || { components: [{name:'Quiz',weight:10},{name:'Assignment',weight:20},{name:'Midterm',weight:30},{name:'Final',weight:40}], passMark: 50 };
+    // Fetch active grading structure weights for the class's branch (falling back to school-wide default)
+    const weights = (await resolveGradingStructure(prisma, {
+      academicYearId: targetYearId,
+      branchId: klass?.branchId || null,
+    })) || {
+      components: [
+        { name: 'Quiz', weight: 10 },
+        { name: 'Assignment', weight: 20 },
+        { name: 'Midterm', weight: 30 },
+        { name: 'Final', weight: 40 },
+      ],
+      passMark: 50,
+    };
 
     // Resolve dynamic grading components (prefer new JSON field, fall back to legacy fixed fields)
     const gradingComponents = Array.isArray(weights.components) && weights.components.length > 0
@@ -1275,8 +1288,18 @@ const setGradingStructure = async (req, res) => {
       return res.status(400).json({ message: 'Pass mark must be between 0 and 100.' });
     }
 
-    // Resolve target academic year (respecting SuperAdmin year view header if provided)
-    const targetYear = await getSelectedYear(req);
+    const targetBranchId = await resolveRequestedBranchId(prisma, req, { allowBody: true });
+    const canManageGlobal = req.user?.role === 'SuperAdmin' || req.user?.scopeType === 'SchoolAdmin';
+    if (!canManageGlobal && !targetBranchId) {
+      return res.status(403).json({ message: 'Access Denied. No branch is assigned to your account.' });
+    }
+    const branchCheck = await validateTargetBranchAccess(prisma, req, targetBranchId);
+    if (!branchCheck.ok) {
+      return res.status(branchCheck.status).json({ message: branchCheck.message });
+    }
+
+    // Resolve target academic year (respecting SuperAdmin/SchoolAdmin year view header if provided)
+    const targetYear = await getSelectedYear(req, targetBranchId);
     if (!targetYear) {
       return res.status(400).json({ message: 'No active academic year found. Please set an active academic year first.' });
     }
@@ -1290,19 +1313,44 @@ const setGradingStructure = async (req, res) => {
 
     const structure = await prisma.$transaction(async (tx) => {
       await tx.gradingStructure.updateMany({
-        where: { academicYearId: targetYear.id },
+        where: {
+          academicYearId: targetYear.id,
+          branchId: targetBranchId,
+        },
         data: { isActive: false },
       });
 
+      const existingDefault = await tx.gradingStructure.findFirst({
+        where: {
+          academicYearId: targetYear.id,
+          branchId: targetBranchId,
+          levelId: null,
+          name: 'Default',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const payload = {
+        components: normalizedComponents,
+        passMark: numericPassMark,
+        isActive: true,
+        quizWeight: legacyMap.quizWeight ?? 10,
+        assignmentWeight: legacyMap.assignmentWeight ?? 20,
+        midtermWeight: legacyMap.midtermWeight ?? 30,
+        finalWeight: legacyMap.finalWeight ?? 40,
+      };
+
+      if (existingDefault) {
+        return tx.gradingStructure.update({
+          where: { id: existingDefault.id },
+          data: payload,
+        });
+      }
+
       return tx.gradingStructure.create({
         data: {
-          components: normalizedComponents,
-          passMark: numericPassMark,
-          isActive: true,
-          quizWeight: legacyMap.quizWeight ?? 10,
-          assignmentWeight: legacyMap.assignmentWeight ?? 20,
-          midtermWeight: legacyMap.midtermWeight ?? 30,
-          finalWeight: legacyMap.finalWeight ?? 40,
+          ...payload,
+          branchId: targetBranchId,
           academicYearId: targetYear.id,
         },
       });
@@ -1318,10 +1366,20 @@ const setGradingStructure = async (req, res) => {
 
     const { logActivity } = require('../middleware/auditLogger');
     const summary = normalizedComponents.map(c => `${c.name}: ${c.weight}%`).join(', ');
-    await logActivity(req.user._id, 'Configure Grading Structure', structure.id, `Set dynamic components: [${summary}] — Pass mark: ${numericPassMark}%`);
+    const scopeLabel = branchCheck.branch ? `branch "${branchCheck.branch.name}" (${branchCheck.branch.id})` : 'school-wide default';
+    await logActivity(
+      req.user._id,
+      'Configure Grading Structure',
+      structure.id,
+      `Set dynamic components for ${scopeLabel}: [${summary}] — Pass mark: ${numericPassMark}%`
+    );
 
     res.status(200).json({
       id: structure.id,
+      branchId: structure.branchId ?? null,
+      requestedBranchId: targetBranchId ?? null,
+      isCustom: Boolean(targetBranchId),
+      isInherited: false,
       components: structure.components,
       passMark: structure.passMark,
       isActive: structure.isActive,
@@ -1337,31 +1395,34 @@ const setGradingStructure = async (req, res) => {
 
 const getGradingStructure = async (req, res) => {
   try {
-    // Get the academic year from header (for historical views) or use active year
-    const yearViewId = req.headers['x-super-admin-year-view-id'];
-    let academicYearId;
-
-    if (yearViewId) {
-      academicYearId = yearViewId;
-    } else {
-      const activeYear = await prisma.academicYear.findFirst({ where: { isActive: true } });
-      if (!activeYear) {
-        return res.status(400).json({ message: 'No active academic year found.' });
-      }
-      academicYearId = activeYear.id;
+    const targetBranchId = await resolveRequestedBranchId(prisma, req);
+    const branchCheck = await validateTargetBranchAccess(prisma, req, targetBranchId);
+    if (!branchCheck.ok) {
+      return res.status(branchCheck.status).json({ message: branchCheck.message });
     }
 
-    const structure = await prisma.gradingStructure.findFirst({
-      where: {
-        isActive: true,
-        academicYearId: academicYearId,
-      },
-      orderBy: { createdAt: 'desc' },
+    // Get the academic year from header/context or use active year
+    const selectedYear = await getSelectedYear(req, targetBranchId);
+    if (!selectedYear) {
+      return res.status(400).json({ message: 'No active academic year found.' });
+    }
+    const academicYearId = selectedYear.id;
+
+    const structure = await resolveGradingStructure(prisma, {
+      academicYearId,
+      branchId: targetBranchId,
     });
+
+    const isCustom = Boolean(targetBranchId && structure && structure.branchId === targetBranchId);
+    const isInherited = Boolean(targetBranchId && !isCustom);
 
     if (structure?.components && Array.isArray(structure.components) && structure.components.length > 0) {
       // Return dynamic format
       return res.status(200).json({
+        branchId: structure.branchId ?? null,
+        requestedBranchId: targetBranchId ?? null,
+        isCustom,
+        isInherited,
         components: structure.components,
         passMark: structure.passMark ?? 50,
         // Legacy fields kept for old client code
@@ -1380,6 +1441,10 @@ const getGradingStructure = async (req, res) => {
     // Fall back: convert legacy fixed fields to component format
     const fallback = structure || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
     return res.status(200).json({
+      branchId: structure?.branchId ?? null,
+      requestedBranchId: targetBranchId ?? null,
+      isCustom,
+      isInherited,
       components: [
         { name: 'Quiz', weight: fallback.quizWeight ?? 10, maxMarks: structure?.quizMaxMarks ?? 20 },
         { name: 'Assignment', weight: fallback.assignmentWeight ?? 20, maxMarks: structure?.assignmentMaxMarks ?? 50 },
@@ -1395,6 +1460,78 @@ const getGradingStructure = async (req, res) => {
       assignmentMaxMarks: structure?.assignmentMaxMarks ?? 50,
       midtermMaxMarks: structure?.midtermMaxMarks ?? 100,
       finalMaxMarks: structure?.finalMaxMarks ?? 100,
+    });
+  } catch (error) {
+    return sendSafeError(res, error);
+  }
+};
+
+const resetBranchGradingStructure = async (req, res) => {
+  try {
+    const targetBranchId = await resolveRequestedBranchId(prisma, req, { allowBody: true });
+    if (!targetBranchId) {
+      const canManageGlobal = req.user?.role === 'SuperAdmin' || req.user?.scopeType === 'SchoolAdmin';
+      return res.status(canManageGlobal ? 400 : 403).json({
+        message: canManageGlobal
+          ? 'A specific branchId is required to reset to the school-wide default.'
+          : 'Access Denied. No branch is assigned to your account.',
+      });
+    }
+
+    const branchCheck = await validateTargetBranchAccess(prisma, req, targetBranchId);
+    if (!branchCheck.ok) {
+      return res.status(branchCheck.status).json({ message: branchCheck.message });
+    }
+
+    const targetYear = await getSelectedYear(req, targetBranchId);
+    if (!targetYear) {
+      return res.status(400).json({ message: 'No active academic year found.' });
+    }
+
+    const result = await prisma.gradingStructure.updateMany({
+      where: {
+        academicYearId: targetYear.id,
+        branchId: targetBranchId,
+        isActive: true,
+      },
+      data: { isActive: false },
+    });
+
+    try {
+      const { bumpResourceVersion } = require('../utils/cacheVersions');
+      await bumpResourceVersion('classrooms');
+    } catch (cacheErr) {
+      console.error('Failed to bump classrooms cache version:', cacheErr.message);
+    }
+
+    const { logActivity } = require('../middleware/auditLogger');
+    await logActivity(
+      req.user._id,
+      'Reset Branch Grading Structure',
+      targetBranchId,
+      `Reverted grading structure for branch "${branchCheck.branch.name}" to school-wide default (${result.count} custom record(s) deactivated)`
+    );
+
+    const fallbackStructure = await resolveGradingStructure(prisma, {
+      academicYearId: targetYear.id,
+      branchId: null,
+    });
+
+    return res.status(200).json({
+      message: 'Branch grading structure reset to school-wide default.',
+      branchId: fallbackStructure?.branchId ?? null,
+      requestedBranchId: targetBranchId,
+      isCustom: false,
+      isInherited: true,
+      components: Array.isArray(fallbackStructure?.components) && fallbackStructure.components.length > 0
+        ? fallbackStructure.components
+        : [
+            { name: 'Quiz', weight: fallbackStructure?.quizWeight ?? 10 },
+            { name: 'Assignment', weight: fallbackStructure?.assignmentWeight ?? 20 },
+            { name: 'Midterm', weight: fallbackStructure?.midtermWeight ?? 30 },
+            { name: 'Final', weight: fallbackStructure?.finalWeight ?? 40 },
+          ],
+      passMark: fallbackStructure?.passMark ?? 50,
     });
   } catch (error) {
     return sendSafeError(res, error);
@@ -2977,5 +3114,6 @@ module.exports = {
   approveGrades,
   setGradingStructure,
   getGradingStructure,
+  resetBranchGradingStructure,
 };
 

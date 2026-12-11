@@ -1,0 +1,144 @@
+/**
+ * Shared helpers for resolving per-branch and school-wide grading structures.
+ */
+
+const normalizeBranchId = (value) => {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed || trimmed === 'all' || trimmed === '__none__' || trimmed === 'null' || trimmed === 'undefined') {
+    return null;
+  }
+  return trimmed;
+};
+
+const canManageAllBranches = (user) =>
+  user?.role === 'SuperAdmin' || user?.scopeType === 'SchoolAdmin';
+
+/**
+ * Resolves the target branchId for grading-structure requests.
+ * - SuperAdmin / SchoolAdmin can explicitly choose a branchId (or null for school-wide default).
+ * - Branch-scoped users (BranchAdmin, LevelAdmin, Teacher, Student) are locked to their own branchId.
+ * - Parent users resolve against their linked children's branches.
+ */
+async function resolveRequestedBranchId(prisma, req, { allowBody = false } = {}) {
+  const user = req.user || {};
+
+  if (canManageAllBranches(user)) {
+    let raw = null;
+    if (allowBody && req.body && Object.prototype.hasOwnProperty.call(req.body, 'branchId')) {
+      raw = req.body.branchId;
+    } else if (req.query && Object.prototype.hasOwnProperty.call(req.query, 'branchId')) {
+      raw = req.query.branchId;
+    } else if (req.headers?.['x-branch-id']) {
+      raw = req.headers['x-branch-id'];
+    } else if (req.branchFilter?.branchId) {
+      raw = req.branchFilter.branchId;
+    }
+    return normalizeBranchId(raw);
+  }
+
+  if (user.role === 'Parent') {
+    const requested = normalizeBranchId(req.query?.branchId || req.headers?.['x-branch-id']);
+    const parent = await prisma.parent.findUnique({
+      where: { userId: user._id },
+      include: { children: { select: { branchId: true } } },
+    });
+    const childBranchIds = [...new Set((parent?.children || []).map((c) => c.branchId).filter(Boolean))];
+    if (requested && childBranchIds.includes(requested)) {
+      return requested;
+    }
+    return childBranchIds[0] || null;
+  }
+
+  return normalizeBranchId(user.branchId || req.branchFilter?.branchId);
+}
+
+/**
+ * Validates that a non-null target branch exists and belongs to the SchoolAdmin's school (when scoped).
+ */
+async function validateTargetBranchAccess(prisma, req, targetBranchId) {
+  if (!targetBranchId) {
+    return { ok: true, branch: null };
+  }
+
+  const branch = await prisma.branch.findUnique({
+    where: { id: targetBranchId },
+    select: { id: true, name: true, schoolId: true },
+  });
+
+  if (!branch) {
+    return { ok: false, status: 404, message: 'Branch not found.' };
+  }
+
+  if (req.user?.role !== 'SuperAdmin' && req.user?.schoolId && branch.schoolId !== req.user.schoolId) {
+    return { ok: false, status: 403, message: 'Access Denied. Branch does not belong to your school.' };
+  }
+
+  return { ok: true, branch };
+}
+
+/**
+ * Resolves the active GradingStructure for (academicYearId, branchId), falling back to
+ * the school-wide default (branchId = null) for the same academic year.
+ */
+async function resolveGradingStructure(prisma, { academicYearId, branchId = null } = {}) {
+  if (!academicYearId) return null;
+  const normalizedBranchId = normalizeBranchId(branchId);
+
+  if (normalizedBranchId) {
+    const branchStructure = await prisma.gradingStructure.findFirst({
+      where: {
+        isActive: true,
+        academicYearId,
+        branchId: normalizedBranchId,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (branchStructure) return branchStructure;
+  }
+
+  return prisma.gradingStructure.findFirst({
+    where: {
+      isActive: true,
+      academicYearId,
+      branchId: null,
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+}
+
+/**
+ * Resolves the effective pass mark for a branch/academicYear, falling back to
+ * global SystemSetting('grading').passMark and finally 50.
+ */
+async function resolveGradingPassMark(prisma, { academicYearId, branchId = null } = {}) {
+  const structure = await resolveGradingStructure(prisma, { academicYearId, branchId });
+  if (structure && structure.passMark !== null && structure.passMark !== undefined) {
+    return Number(structure.passMark);
+  }
+
+  const gradingSetting = await prisma.systemSetting.findUnique({
+    where: { key: 'grading' },
+    select: { value: true },
+  });
+  let parsed = {};
+  if (gradingSetting?.value && typeof gradingSetting.value === 'object') {
+    parsed = gradingSetting.value;
+  } else if (typeof gradingSetting?.value === 'string') {
+    try {
+      parsed = JSON.parse(gradingSetting.value);
+    } catch {
+      parsed = {};
+    }
+  }
+  return Number(parsed.passMark || 50);
+}
+
+module.exports = {
+  normalizeBranchId,
+  canManageAllBranches,
+  resolveRequestedBranchId,
+  validateTargetBranchAccess,
+  resolveGradingStructure,
+  resolveGradingPassMark,
+};

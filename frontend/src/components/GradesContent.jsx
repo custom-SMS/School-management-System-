@@ -41,19 +41,6 @@ export default function GradesContent({ canEdit = false }) {
     passMark: 50,
   });
 
-  useEffect(() => {
-    axios.get('/classroom/grading-structure')
-      .then((r) => {
-        if (r.data?.components) {
-          setGradingConfig({
-            components: r.data.components,
-            passMark: r.data.passMark ?? 50,
-          });
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   // components array: [{field: 'Quiz', label: 'Quiz', weight: 10}, ...]
   const components = useMemo(() =>
     gradingConfig.components.map(c => ({ field: c.name, label: c.name, weight: c.weight })),
@@ -79,6 +66,22 @@ export default function GradesContent({ canEdit = false }) {
     () => classes.find((c) => c._id === selectedClassId) || null,
     [classes, selectedClassId],
   );
+
+  const activeGradingBranchId = selectedClass?.branchId || selectedBranchId || null;
+
+  useEffect(() => {
+    axios
+      .get('/classroom/grading-structure', activeGradingBranchId ? { params: { branchId: activeGradingBranchId } } : undefined)
+      .then((r) => {
+        if (r.data?.components) {
+          setGradingConfig({
+            components: r.data.components,
+            passMark: r.data.passMark ?? 50,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [activeGradingBranchId]);
 
   const availableSections = useMemo(() => {
     if (!selectedClass) return [];

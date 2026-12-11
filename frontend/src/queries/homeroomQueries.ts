@@ -25,12 +25,15 @@ export function useActiveYearQuery() {
   });
 }
 
-export function useGradingStructureQuery() {
+export function useGradingStructureQuery(branchId?: string | null) {
   return useQuery({
-    queryKey: ['gradingStructure'],
+    queryKey: ['gradingStructure', branchId ?? null],
     queryFn: async () => {
       try {
-        const res = await api.get('/classroom/grading-structure');
+        const res = await api.get(
+          '/classroom/grading-structure',
+          branchId ? { params: { branchId } } : undefined
+        );
         return res.data?.components?.length ? res.data.components : DEFAULT_COMPONENTS;
       } catch {
         return DEFAULT_COMPONENTS;

@@ -303,13 +303,15 @@ export default function HomeroomGradeReview() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const classId = params.get('classId');
-  const { activeSemester } = useBranch();
+  const { activeSemester, selectedBranchId } = useBranch();
 
   // ─── React Query: all data fetched in parallel, cached ─────────────────────
   const { data: activeYear } = useActiveYearQuery();
-  const { data: gradingComponents = DEFAULT_COMPONENTS } = useGradingStructureQuery();
   const { data: classList = [] } = useClassListQuery();
   const { data: activeClass } = useTeacherClassSummaryQuery(classId);
+  const matchedClass = classList.find((c) => (c.id || c._id) === classId);
+  const targetBranchId = activeClass?.branchId || matchedClass?.branchId || selectedBranchId || null;
+  const { data: gradingComponents = DEFAULT_COMPONENTS } = useGradingStructureQuery(targetBranchId);
   const {
     data: homeroomData,
     isLoading: homeroomLoading,
