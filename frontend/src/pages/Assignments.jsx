@@ -38,10 +38,13 @@ export default function Assignments() {
   const fetchAssignments = async () => {
     setLoadingAssignments(true);
     try {
-      const res = await axios.get('/assignments');
-      setAssignments(res.data || []);
+      const res = await axios.get('/assignments?lean=true', {
+        headers: { 'x-no-cache': '1' }
+      });
+      setAssignments(Array.isArray(res.data) ? res.data : (Array.isArray(res.data?.assignments) ? res.data.assignments : []));
     } catch (error) {
       console.error('Failed to load assignments:', error);
+      toast.error(error.response?.data?.message || 'Failed to load assignments.');
     } finally {
       setLoadingAssignments(false);
     }
@@ -475,7 +478,8 @@ export default function Assignments() {
             {loadingAssignments ? (
               <div className="py-12 text-center text-sm font-medium text-gray-400">Loading active assignments…</div>
             ) : (() => {
-              const filteredAssignments = assignments.filter((asgn) => {
+              const safeAssignments = Array.isArray(assignments) ? assignments : [];
+              const filteredAssignments = safeAssignments.filter((asgn) => {
                 const teacherName = (asgn.teacher?.user?.name || asgn.teacher?.teacherId || '').toLowerCase();
                 const className = (asgn.class?.name || '').toLowerCase();
                 const sectionName = (asgn.section?.name || '').toLowerCase();

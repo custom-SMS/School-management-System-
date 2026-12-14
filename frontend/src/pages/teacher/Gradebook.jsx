@@ -20,6 +20,8 @@ export default function Gradebook() {
 
   const [selectedClassId, setSelectedClassId] = useState('');
   const [selectedSectionId, setSelectedSectionId] = useState('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
   const [rows, setRows] = useState([]);
   const [markErrors, setMarkErrors] = useState({});
@@ -45,7 +47,10 @@ export default function Gradebook() {
     [components],
   );
 
-  const selectedClass = useMemo(() => classes.find((k) => k._id === selectedClassId) || null, [classes, selectedClassId]);
+  const selectedClass = useMemo(
+    () => classes.find((k) => (k.selectionKey || k._id) === selectedClassId) || null,
+    [classes, selectedClassId],
+  );
 
   const availableSections = useMemo(() => {
     if (!selectedClass) return [];
@@ -65,6 +70,14 @@ export default function Gradebook() {
     if (selectedSectionId === 'all') return rows;
     return rows.filter((r) => r.student.sectionId === selectedSectionId || r.student.sectionName === selectedSectionId);
   }, [rows, selectedSectionId]);
+
+  const totalPages = Math.max(1, Math.ceil(displayRows.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const paginatedRows = useMemo(
+    () => displayRows.slice(startIndex, startIndex + pageSize),
+    [displayRows, startIndex, pageSize],
+  );
 
 
 
@@ -113,12 +126,21 @@ export default function Gradebook() {
     const endpoint = user?.role === 'Admin' ? '/assignments' : '/assignments/me';
 
     axios.get(endpoint).then((r) => {
-
-      const list = Array.from(new Map((r.data || []).map((a) => a.class).filter(Boolean).map((k) => [k._id, k])).values());
+      const list = Array.from(
+        new Map(
+          (r.data || [])
+            .map((a) => a.class)
+            .filter(Boolean)
+            .map((k) => {
+              const selectionKey = `${k._id}::${k.subject || 'General'}`;
+              return [selectionKey, { ...k, selectionKey }];
+            }),
+        ).values(),
+      );
 
       setClasses(list);
 
-      if (list.length) setSelectedClassId((c) => c || list[0]._id);
+      if (list.length) setSelectedClassId((c) => c || list[0].selectionKey);
 
     }).catch((e) => {
 
@@ -132,46 +154,46 @@ export default function Gradebook() {
 
 
 
-  useEffect(() => {
-    if (!selectedClass) { setRows([]); return; }
-    let active = true;
+  const fetchGradesForClass = async (targetClass = selectedClass, signal = { active: true }) => {
+    if (!targetClass) { setRows([]); return; }
     const semParam = activeSemester?.id ? `?semesterId=${activeSemester.id}` : '';
-    axios.get(`/classroom/grades/${selectedClass._id}/${encodeURIComponent(selectedClass.subject)}${semParam}`)
+    try {
+      const r = await axios.get(
+        `/classroom/grades/${targetClass._id}/${encodeURIComponent(targetClass.subject)}${semParam}`,
+        { headers: { 'x-no-cache': '1' } },
+      );
+      const map = new Map((r.data || []).map((g) => [g.student?._id || g.student, g]));
 
-      .then((r) => {
+      const roster = (targetClass.students || []).map((s) => {
+        const gradeEntry = map.get(s._id);
+        const savedMarks = gradeEntry?.marks || {};
+        const status = gradeEntry?.submissionStatus || 'Draft';
 
-        const map = new Map((r.data || []).map((g) => [g.student?._id || g.student, g]));
-
-        const roster = (selectedClass.students || []).map((s) => {
-          const gradeEntry = map.get(s._id);
-          const savedMarks = gradeEntry?.marks || {};
-          const status = gradeEntry?.submissionStatus || 'Draft';
-
-          const displayMarks = {};
-
-          components.forEach((c) => {
-
-            const pct = Number(savedMarks[c.field]) || 0;
-
-            const weight = Number(c.weight);
-
-            displayMarks[c.field] = weight === 0 ? 0 : (pct / 100) * weight;
-
-          });
-
-          return { student: s, marks: { ...emptyMarks, ...displayMarks }, status };
-
+        const displayMarks = {};
+        components.forEach((c) => {
+          const raw = Number(savedMarks[c.field]) || 0;
+          const weight = Number(c.weight);
+          // Raw scores are stored directly (0..weight); only scale if a legacy percentage (> weight) is returned
+          displayMarks[c.field] = weight === 0 ? 0 : (raw > weight ? (raw / 100) * weight : raw);
         });
 
-        if (active) setRows(roster);
+        return { student: s, marks: { ...emptyMarks, ...displayMarks }, status };
+      });
 
-      })
+      if (signal.active) setRows(roster);
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Failed to load saved grades.');
+      if (signal.active) {
+        setRows((targetClass.students || []).map((s) => ({ student: s, marks: { ...emptyMarks }, status: 'Draft' })));
+      }
+    }
+  };
 
-      .catch(() => { if (active) setRows((selectedClass.students || []).map((s) => ({ student: s, marks: { ...emptyMarks } }))); });
-
-    return () => { active = false; };
-
-  }, [selectedClass, components]);
+  useEffect(() => {
+    const signal = { active: true };
+    fetchGradesForClass(selectedClass, signal);
+    return () => { signal.active = false; };
+  }, [selectedClass, components, activeSemester?.id]);
 
 
 
@@ -256,6 +278,7 @@ export default function Gradebook() {
         publish: false,
       });
 
+      await fetchGradesForClass(selectedClass);
       toast.success('Grades saved as draft.');
     } catch (e) {
       toast.error(e.response?.data?.message || 'Failed to save grades');
@@ -287,6 +310,7 @@ export default function Gradebook() {
         submitToHomeroom: true,
       });
 
+      await fetchGradesForClass(selectedClass);
       toast.success('Grades submitted to homeroom teacher for review.');
 
     } catch (e) {
@@ -364,11 +388,11 @@ export default function Gradebook() {
 
           <label className="text-xs font-semibold uppercase text-slate-400">Class</label>
 
-          <select value={selectedClassId} onChange={(e) => { setSelectedClassId(e.target.value); setSelectedSectionId('all'); }} className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none">
+          <select value={selectedClassId} onChange={(e) => { setSelectedClassId(e.target.value); setSelectedSectionId('all'); setCurrentPage(1); }} className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none">
 
             <option value="">Select class</option>
 
-            {classes.map((k) => <option key={k._id} value={k._id}>{k.name} {k.stream ? `(${k.stream})` : ''} · {k.subject}</option>)}
+            {classes.map((k) => <option key={k.selectionKey || k._id} value={k.selectionKey || k._id}>{k.name} {k.stream ? `(${k.stream})` : ''} · {k.subject}</option>)}
 
           </select>
 
@@ -379,7 +403,7 @@ export default function Gradebook() {
             <label className="text-xs font-semibold uppercase text-slate-400">Section</label>
             <select
               value={selectedSectionId}
-              onChange={(e) => setSelectedSectionId(e.target.value)}
+              onChange={(e) => { setSelectedSectionId(e.target.value); setCurrentPage(1); }}
               className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none"
             >
               <option value="all">All Sections</option>
@@ -452,7 +476,7 @@ export default function Gradebook() {
 
                 ) : (
 
-                  displayRows.map((row) => {
+                  paginatedRows.map((row) => {
 
                     const total = calcTotal(row.marks);
 
@@ -523,13 +547,55 @@ export default function Gradebook() {
 
                 )}
 
-                {rows.length === 0 && <tr><td colSpan={components.length + 2} className="py-10 text-center text-slate-400">Select a class to load its roster.</td></tr>}
-
               </tbody>
 
             </table>
 
           </div>
+
+          {displayRows.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500">
+              <div className="flex items-center gap-2">
+                <span>
+                  Showing <strong className="text-slate-700">{startIndex + 1}</strong>–
+                  <strong className="text-slate-700">{Math.min(startIndex + pageSize, displayRows.length)}</strong> of{' '}
+                  <strong className="text-slate-700">{displayRows.length}</strong> students
+                </span>
+                <select
+                  aria-label="Students per page"
+                  value={pageSize}
+                  onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value={10}>10 / page</option>
+                  <option value={15}>15 / page</option>
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="px-2 font-semibold text-slate-700">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
 
         </div>
 
