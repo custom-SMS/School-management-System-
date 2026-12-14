@@ -69,7 +69,7 @@ export default function AcademicOversight() {
         axios.get(`/coursework/admin/all-assignments?${q}&limit=50`),
         axios.get(`/coursework/admin/all-materials?${q}&limit=50`),
         axios.get(`/coursework/admin/teacher-compliance?${filterBranch ? `branchId=${filterBranch}` : ''}`),
-        axios.get('/branches/branches').catch(() => ({ data: [] })),
+        axios.get('/branches').catch(() => ({ data: [] })),
       ]);
 
       setOverview(ovRes.data || null);
@@ -269,6 +269,11 @@ export default function AcademicOversight() {
                           <span className="font-bold text-[#203e4f]">👩‍🏫 {a.teacher?.user?.name || 'Teacher'}</span>
                           <span>📚 {a.subject}</span>
                           <span>🎓 {a.grade}</span>
+                          {a.branch?.name && (
+                            <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 font-semibold text-indigo-700">
+                              🏢 {a.branch.name}
+                            </span>
+                          )}
                           {a.class && <span>🏫 {a.class.name}</span>}
                           {a.dueDate && <span>📅 Due {fmtDate(a.dueDate)}</span>}
                           <span>⭐ {a.points} pts</span>
@@ -328,6 +333,11 @@ export default function AcademicOversight() {
                         <span className="font-semibold text-[#203e4f]">👩‍🏫 {m.teacher?.user?.name || 'Teacher'}</span>
                         <span>📚 {m.subject}</span>
                         <span>🎓 {m.grade}</span>
+                        {m.branch?.name && (
+                          <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            🏢 {m.branch.name}
+                          </span>
+                        )}
                       </div>
 
                       {m.description && (

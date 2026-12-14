@@ -358,6 +358,7 @@ const createAssignment = async (req, res) => {
             message: `This section already has a homeroom teacher (${previousTeacherName}). ` +
               `Assigning ${newTeacherName} will replace them. Do you want to proceed?`,
             requiresConfirmation: true,
+            overrideType: 'HomeRoomTeacher',
             previousTeacher: previousTeacherName,
             newTeacher: newTeacherName
           });
@@ -372,6 +373,7 @@ const createAssignment = async (req, res) => {
             classId: selectedClass.id,
             subjectId,
             assignmentType: 'SubjectTeacher',
+            academicYearId: activeYear.id,
             teacherId: { not: teacherId }
           },
           include: {
@@ -392,6 +394,8 @@ const createAssignment = async (req, res) => {
           return res.status(409).json({
             message: `${subjName} in this class is already assigned to ${previousTeacherName}. Assigning ${newTeacherName} will replace them. Do you want to proceed?`,
             requiresConfirmation: true,
+            overrideType: 'SubjectTeacher',
+            subjectName: subjName,
             previousTeacher: previousTeacherName,
             newTeacher: newTeacherName
           });
@@ -404,19 +408,20 @@ const createAssignment = async (req, res) => {
       const selectedClassId = selectedClass.id;
 
       if (assignmentType === 'SubjectTeacher') {
-        // Clear any previous teacher assigned to the same subject in this class
+        // Clear any previous teacher assigned to the same subject in this class for the active year
         await prisma.teacherAssignment.deleteMany({
           where: {
             classId: selectedClassId,
             subjectId,
             assignmentType: 'SubjectTeacher',
+            academicYearId: activeYear.id,
             teacherId: { not: teacherId }
           }
         });
       }
 
       let assignment = await prisma.teacherAssignment.findFirst({
-        where: { teacherId, classId: selectedClassId, subjectId, assignmentType }
+        where: { teacherId, classId: selectedClassId, subjectId, assignmentType, academicYearId: activeYear.id }
       });
 
       if (assignment) {

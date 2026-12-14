@@ -182,7 +182,7 @@ export default function AdminDashboard() {
               <h3 className="text-sm sm:text-base font-black text-[#203e4f]">Attendance Breakdown</h3>
               <p className="text-xs font-semibold text-[#66889a]">Live daily presence statistics across classes</p>
             </div>
-            <button onClick={() => navigate('/admin/reports')} className="text-xs font-extrabold text-[#3b6b82] hover:text-[#203e4f] transition">
+            <button onClick={() => navigate('/admin/reports/attendance')} className="text-xs font-extrabold text-[#3b6b82] hover:text-[#203e4f] transition">
               View Detailed Attendance &rarr;
             </button>
           </div>
@@ -218,22 +218,25 @@ export default function AdminDashboard() {
 
             {/* Attendance Class Bars */}
             <div className="sm:col-span-2 space-y-3">
-              {attendanceSummary.slice(0, 4).map((item) => (
-                <div key={item.className}>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-[#203e4f]">{item.className}</span>
-                    <span className="text-[#3b6b82] font-black">{item.rate}% Present</span>
+              {attendanceSummary.slice(0, 4).map((item) => {
+                const rate = item.attendanceRate ?? item.rate ?? 0;
+                return (
+                  <div key={item.classId || item.className}>
+                    <div className="flex justify-between text-xs font-bold mb-1">
+                      <span className="text-[#203e4f]">{item.className}</span>
+                      <span className="text-[#3b6b82] font-black">{rate}% Present</span>
+                    </div>
+                    <div className="w-full bg-[#e2ebf0] rounded-full h-2">
+                      <div
+                        className="bg-[#203e4f] h-2 rounded-full transition-all duration-500"
+                        style={{ width: `${rate}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="w-full bg-[#e2ebf0] rounded-full h-2">
-                    <div
-                      className="bg-[#203e4f] h-2 rounded-full transition-all duration-500"
-                      style={{ width: `${item.rate}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
               {attendanceSummary.length === 0 && (
-                <p className="text-center py-6 text-xs text-[#8daec0] font-medium">No attendance records today.</p>
+                <p className="text-center py-6 text-xs text-[#8daec0] font-medium">No attendance records in the last 30 days.</p>
               )}
             </div>
           </div>

@@ -3,6 +3,7 @@ const router = express.Router();
 const {
   getAcademicReport,
   getAttendanceReport,
+  getAttendanceClassDetails,
   getEnrollmentReport,
   getFinancialReport,
 } = require('../controllers/reportController');
@@ -46,6 +47,7 @@ router.get('/academic', getAcademicReport);
  *         description: Attendance report data
  */
 router.get('/attendance', getAttendanceReport);
+router.get('/attendance/:classId', getAttendanceClassDetails);
 
 /**
  * @swagger
