@@ -512,10 +512,8 @@ const getMyAssignments = async (req, res) => {
       return res.status(404).json({ message: 'Teacher profile not found' });
     }
 
-    // Get active academic year
-    const activeYear = await prisma.academicYear.findFirst({
-      where: { isActive: true }
-    });
+    // Get active academic year (using shared resolver for consistent ordering)
+    const activeYear = await getActiveAcademicYear();
 
     const assignments = await prisma.teacherAssignment.findMany({
       where: {

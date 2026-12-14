@@ -20,6 +20,16 @@ const { GRADE_ORDER } = require('../utils/gradeOrder');
 
 const { getActiveAcademicYear } = require('../utils/academicYear');
 const { sendSafeError } = require('../utils/errorHandler');
+const { bumpResourceVersion } = require('../utils/cacheVersions');
+
+const invalidateClassroomsCache = async () => {
+  // Bump Redis cache version before sending response so an immediate GET never reads stale cache
+  try {
+    await bumpResourceVersion('classrooms');
+  } catch (cacheErr) {
+    console.error('Failed to bump classrooms cache version:', cacheErr.message);
+  }
+};
 const {
   resolveRequestedBranchId,
   validateTargetBranchAccess,
@@ -977,52 +987,62 @@ const saveGrades = async (req, res) => {
       });
     }
 
-    const results = [];
+    // Bulk-fetch existing grades for all submitted students in one query
+    const existingGrades = await prisma.grade.findMany({
+      where: {
+        studentId: { in: studentIds },
+        classId,
+        subject,
+        ...(activeSemester?.id ? { semesterId: activeSemester.id } : {}),
+      }
+    });
+    const existingGradeMap = new Map(existingGrades.map((g) => [g.studentId, g]));
 
-    for (let item of preparedGrades) {
-      const { studentId: gradeStudentId, componentScores, total, quiz, assignment, test, midterm, final, percentage } = item;
-
-      const existingGrade = await prisma.grade.findFirst({
-        where: {
-          studentId: gradeStudentId,
-          classId,
-          subject,
-          ...(activeSemester?.id ? { semesterId: activeSemester.id } : {}),
-        }
+    // Pre-fetch student names for historical audit logs in one query if needed
+    const studentObjMap = new Map();
+    if (histCheck.reason && studentIds.length > 0) {
+      const students = await prisma.student.findMany({
+        where: { id: { in: studentIds } },
+        include: { user: { select: { name: true } } }
       });
+      students.forEach((s) => studentObjMap.set(s.id, s));
+    }
 
-      let savedGrade;
-      const gradeData = {
-        quiz,
-        assignment,
-        test,
-        midterm,
-        final,
-        componentScores,   // dynamic scores stored as JSON
-        total,
-        percentage,
-        teacherId: req.user._id,
-        academicYearId: targetYearId || null,
-        semesterId: activeSemester?.id || null,
-        // Historical corrections are automatically approved to avoid workflow locks in archives
-        ...(histCheck.reason ? { submissionStatus: 'ApprovedByHomeroom' } : {})
-      };
+    // Write grades in bounded parallel chunks instead of sequential per-student round-trips
+    const CHUNK_SIZE = 20;
+    const savedGrades = [];
+    const auditLogsToCreate = [];
 
-      if (existingGrade) {
-        // Detailed audit logging if values changed on a historical edit
-        if (histCheck.reason && (
-          existingGrade.quiz !== quiz ||
-          existingGrade.assignment !== assignment ||
-          existingGrade.midterm !== midterm ||
-          existingGrade.final !== final
-        )) {
-          const studentObj = await prisma.student.findUnique({
-            where: { id: gradeStudentId },
-            include: { user: { select: { name: true } } }
-          });
+    for (let i = 0; i < preparedGrades.length; i += CHUNK_SIZE) {
+      const chunk = preparedGrades.slice(i, i + CHUNK_SIZE);
+      const chunkSaved = await Promise.all(chunk.map(async (item) => {
+        const { studentId: gradeStudentId, componentScores, total, quiz, assignment, test, midterm, final, percentage } = item;
+        const existingGrade = existingGradeMap.get(gradeStudentId);
+        const gradeData = {
+          quiz,
+          assignment,
+          test,
+          midterm,
+          final,
+          componentScores,   // dynamic scores stored as JSON
+          total,
+          percentage,
+          teacherId: req.user._id,
+          academicYearId: targetYearId || null,
+          semesterId: activeSemester?.id || null,
+          // Historical corrections are automatically approved to avoid workflow locks in archives
+          ...(histCheck.reason ? { submissionStatus: 'ApprovedByHomeroom' } : {})
+        };
 
-          await prisma.auditLog.create({
-            data: {
+        if (existingGrade) {
+          if (histCheck.reason && (
+            existingGrade.quiz !== quiz ||
+            existingGrade.assignment !== assignment ||
+            existingGrade.midterm !== midterm ||
+            existingGrade.final !== final
+          )) {
+            const studentObj = studentObjMap.get(gradeStudentId);
+            auditLogsToCreate.push({
               userId: req.user._id,
               action: 'Historical Grade Correction',
               affectedRecord: existingGrade.id,
@@ -1045,16 +1065,16 @@ const saveGrades = async (req, res) => {
                 newPercentage: percentage,
                 reason: histCheck.reason
               }
-            }
+            });
+          }
+
+          return prisma.grade.update({
+            where: { id: existingGrade.id },
+            data: gradeData
           });
         }
 
-        savedGrade = await prisma.grade.update({
-          where: { id: existingGrade.id },
-          data: gradeData
-        });
-      } else {
-        savedGrade = await prisma.grade.create({
+        return prisma.grade.create({
           data: {
             studentId: gradeStudentId,
             classId,
@@ -1062,28 +1082,48 @@ const saveGrades = async (req, res) => {
             ...gradeData,
           }
         });
-      }
-
-      // Apply submission status via raw SQL if active year submitting to homeroom
-      if (submitToHomeroom && !histCheck.reason) {
-        const now = new Date().toISOString();
-        const studentHomeroomTeacherId = studentSectionTeacherMap.get(gradeStudentId) || classHomeroomTeacherId;
-        await prisma.$executeRawUnsafe(
-          `UPDATE "Grade" SET "submissionStatus" = 'SubmittedToHomeroom', "submittedAt" = $1::timestamp, "submittedToId" = $2 WHERE id = $3`,
-          now, studentHomeroomTeacherId, savedGrade.id
-        );
-        savedGrade.submissionStatus = 'SubmittedToHomeroom';
-        savedGrade.submittedAt = new Date(now);
-        savedGrade.submittedToId = studentHomeroomTeacherId;
-      }
-
-      results.push(mapGradeToResponse(savedGrade));
+      }));
+      savedGrades.push(...chunkSaved);
     }
 
-    // Trigger automatic cascade recalculation of ranks, averages, etc.
-    if (activeSemester?.id) {
+    if (auditLogsToCreate.length > 0) {
+      await prisma.auditLog.createMany({ data: auditLogsToCreate });
+    }
+
+    // Bulk-apply submission status via raw SQL grouped by homeroom teacher
+    if (submitToHomeroom && !histCheck.reason && savedGrades.length > 0) {
+      const now = new Date().toISOString();
+      const byHomeroom = new Map();
+      savedGrades.forEach((g) => {
+        const tid = studentSectionTeacherMap.get(g.studentId) || classHomeroomTeacherId || null;
+        if (!byHomeroom.has(tid)) byHomeroom.set(tid, []);
+        byHomeroom.get(tid).push(g.id);
+      });
+
+      await Promise.all(Array.from(byHomeroom.entries()).map(([tid, ids]) => {
+        const placeholders = ids.map((_, idx) => `$${idx + 3}`).join(', ');
+        return prisma.$executeRawUnsafe(
+          `UPDATE "Grade" SET "submissionStatus" = 'SubmittedToHomeroom', "submittedAt" = $1::timestamp, "submittedToId" = $2 WHERE id IN (${placeholders})`,
+          now, tid, ...ids
+        );
+      }));
+
+      savedGrades.forEach((g) => {
+        g.submissionStatus = 'SubmittedToHomeroom';
+        g.submittedAt = new Date(now);
+        g.submittedToId = studentSectionTeacherMap.get(g.studentId) || classHomeroomTeacherId;
+      });
+    }
+
+    const results = savedGrades.map(mapGradeToResponse);
+
+    // Only recompile report cards when submitting to homeroom or making a historical correction
+    // (skipping on Draft saves avoids heavy class-wide recalculation on every draft click)
+    if (activeSemester?.id && (submitToHomeroom || histCheck.reason)) {
       await compileClassReportCards(targetYearId, activeSemester.id, classId, req.user._id, histCheck.reason);
     }
+
+    await invalidateClassroomsCache();
 
     res.status(200).json({ message: submitToHomeroom ? 'Grades submitted to homeroom teacher successfully' : 'Grades saved successfully', results });
   } catch (error) {
@@ -1248,6 +1288,8 @@ const approveGrades = async (req, res) => {
 
     const { logActivity } = require('../middleware/auditLogger');
     await logActivity(req.user._id, 'Approve Grades', gradeIds.join(','), `Approved ${gradeIds.length} grades`);
+
+    await invalidateClassroomsCache();
 
     res.status(200).json({ message: `Successfully approved ${gradeIds.length} grades` });
   } catch (error) {
