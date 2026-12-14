@@ -53,7 +53,9 @@ export default function Assignments() {
   const loadOptions = async () => {
     setLoadingOptions(true);
     try {
-      const res = await axios.get('/assignments/options');
+      const res = await axios.get('/assignments/options', {
+        headers: { 'x-no-cache': '1' }
+      });
       setTeachers(res.data.teachers || []);
       setSubjects(res.data.subjects || []);
       setSections(res.data.sections || []);

@@ -9,9 +9,11 @@ jest.mock('../prisma', () => ({
   },
   teacher: {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
   },
   subject: {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
   },
   section: {
     findUnique: jest.fn(),
@@ -32,6 +34,7 @@ jest.mock('../prisma', () => ({
   },
   classSubject: {
     findFirst: jest.fn(),
+    findMany: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
   },
@@ -150,5 +153,38 @@ describe('SubjectTeacher vs HomeRoomTeacher Override', () => {
     });
     expect(prisma.section.update).not.toHaveBeenCalled();
     expect(prisma.class.update).not.toHaveBeenCalled();
+  });
+
+  it('filters teachers and subjects by BranchAdmin branchId in GET /api/assignments/options', async () => {
+    const cookie = createAuthCookie({
+      _id: 'admin-1',
+      role: 'Admin',
+      scopeType: 'BranchAdmin',
+      branchId: 'branch-1',
+    });
+
+    prisma.teacher.findMany.mockResolvedValue([]);
+    prisma.class.findMany.mockResolvedValue([]);
+    prisma.subject.findMany.mockResolvedValue([]);
+    prisma.section.findMany.mockResolvedValue([]);
+    prisma.teacherAssignment.findMany.mockResolvedValue([]);
+    prisma.classSubject.findMany.mockResolvedValue([]);
+
+    const res = await request(app)
+      .get('/api/assignments/options')
+      .set('Cookie', [cookie])
+      .set('x-no-cache', '1');
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.teacher.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { branchId: 'branch-1' },
+      })
+    );
+    expect(prisma.subject.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { branchId: 'branch-1' },
+      })
+    );
   });
 });
