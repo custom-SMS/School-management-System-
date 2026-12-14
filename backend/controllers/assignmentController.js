@@ -3,6 +3,16 @@ const { getActiveAcademicYear } = require('../utils/academicYear');
 const { ensureHomeroomAssignmentAllowed, resolveClassHomeroomTeacherId } = require('../utils/homeroomGuard');
 const { isBranchScopedAdmin, hasAdminBranchAccess } = require('../utils/branchAuth');
 const { sendSafeError } = require('../utils/errorHandler');
+const { bumpResourceVersion } = require('../utils/cacheVersions');
+
+const invalidateClassroomsCache = async () => {
+  // Bump Redis cache version before sending response so an immediate GET never reads stale cache
+  try {
+    await bumpResourceVersion('classrooms');
+  } catch (cacheErr) {
+    console.error('Failed to bump classrooms cache version:', cacheErr.message);
+  }
+};
 
 const getAssignmentOptions = async (req, res) => {
   try {
@@ -485,6 +495,8 @@ const createAssignment = async (req, res) => {
       });
     }
 
+    await invalidateClassroomsCache();
+
     res.status(201).json({ message: 'Teacher assignment saved successfully', assignments });
   } catch (error) {
     return sendSafeError(res, error);
@@ -618,89 +630,127 @@ const getAllAssignments = async (req, res) => {
 
     const assignments = await prisma.teacherAssignment.findMany({
       where,
-      include: {
+      select: {
+        id: true,
+        teacherId: true,
+        classId: true,
+        subjectId: true,
+        assignmentType: true,
+        notes: true,
+        academicYearId: true,
+        createdAt: true,
         teacher: {
-          include: {
-            user: { select: { id: true, name: true, email: true } }
-          }
+          select: {
+            id: true,
+            teacherId: true,
+            user: { select: { id: true, name: true, email: true } },
+          },
         },
         subject: { select: { id: true, name: true } },
         class: {
-          include: {
-            // Legacy direct M2M (kept for backward compat)
-            students: {
-              include: {
-                user: { select: { id: true, name: true, email: true } }
-              }
-            },
-            // Current model: students enrolled via sections
-            sections: {
-              include: {
-                enrollments: {
-                  where: { status: { in: ['Enrolled', 'Promoted', 'Repeated'] } },
-                  include: {
-                    student: {
-                      include: {
-                        user: { select: { id: true, name: true, email: true } }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+          select: {
+            id: true,
+            name: true,
+            stream: true,
+            grade: true,
+            branchId: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
     });
 
-    // Also fetch the section directly linked to each assignment
-    const assignmentSectionIds = [...new Set(assignments.map(a => a.sectionId).filter(Boolean))];
-    const sectionMap = new Map();
-    if (assignmentSectionIds.length > 0) {
-      const sections = await prisma.section.findMany({
-        where: { id: { in: assignmentSectionIds } },
-        select: { id: true, name: true }
-      });
-      sections.forEach(s => sectionMap.set(s.id, s));
+    // Only load class students when not in lean mode, and fetch once per unique classId
+    const classStudentsMap = new Map();
+    if (req.query.lean !== 'true') {
+      const uniqueClassIds = [...new Set(assignments.map((a) => a.classId).filter(Boolean))];
+      if (uniqueClassIds.length > 0) {
+        const [enrollments, legacyClasses] = await Promise.all([
+          prisma.enrollment.findMany({
+            where: {
+              status: { in: ['Enrolled', 'Promoted', 'Repeated'] },
+              section: { classId: { in: uniqueClassIds } },
+            },
+            select: {
+              section: { select: { classId: true } },
+              student: {
+                select: {
+                  id: true,
+                  studentId: true,
+                  grade: true,
+                  user: { select: { id: true, name: true, email: true } },
+                },
+              },
+            },
+          }),
+          prisma.class.findMany({
+            where: { id: { in: uniqueClassIds } },
+            select: {
+              id: true,
+              students: {
+                select: {
+                  id: true,
+                  studentId: true,
+                  grade: true,
+                  user: { select: { id: true, name: true, email: true } },
+                },
+              },
+            },
+          }),
+        ]);
+
+        const enrolledByClass = new Map();
+        enrollments.forEach((e) => {
+          const cid = e.section?.classId;
+          if (!cid || !e.student) return;
+          if (!enrolledByClass.has(cid)) enrolledByClass.set(cid, []);
+          enrolledByClass.get(cid).push(e.student);
+        });
+
+        const legacyByClass = new Map();
+        legacyClasses.forEach((c) => {
+          legacyByClass.set(c.id, c.students || []);
+        });
+
+        uniqueClassIds.forEach((cid) => {
+          const enrolled = enrolledByClass.get(cid) || [];
+          const source = enrolled.length > 0 ? enrolled : (legacyByClass.get(cid) || []);
+          const seen = new Set();
+          const deduped = source
+            .filter((s) => s && !seen.has(s.id) && seen.add(s.id))
+            .map((student) => ({
+              ...student,
+              _id: student.id,
+              user: student.user ? { ...student.user, _id: student.user.id } : null,
+            }));
+          classStudentsMap.set(cid, deduped);
+        });
+      }
     }
 
-    const responseAssignments = assignments.map(assignment => {
+    const responseAssignments = assignments.map((assignment) => {
       const cls = assignment.class;
-      let students = [];
-
-      if (cls) {
-        // Prefer students from section enrollments; fall back to direct M2M
-        const enrolledStudents = (cls.sections || [])
-          .flatMap(section => (section.enrollments || []).map(e => e.student).filter(Boolean));
-
-        const source = enrolledStudents.length > 0 ? enrolledStudents : (cls.students || []);
-
-        // De-duplicate by id
-        const seen = new Set();
-        students = source
-          .filter(s => s && !seen.has(s.id) && seen.add(s.id))
-          .map(student => ({
-            ...student,
-            _id: student.id,
-            user: student.user ? { ...student.user, _id: student.user.id } : null
-          }));
-      }
-
       return {
         ...assignment,
         _id: assignment.id,
-        teacher: assignment.teacher ? {
-          ...assignment.teacher,
-          _id: assignment.teacher.id,
-          user: assignment.teacher.user ? { ...assignment.teacher.user, _id: assignment.teacher.user.id } : null
-        } : null,
+        teacher: assignment.teacher
+          ? {
+              ...assignment.teacher,
+              _id: assignment.teacher.id,
+              user: assignment.teacher.user
+                ? { ...assignment.teacher.user, _id: assignment.teacher.user.id }
+                : null,
+            }
+          : null,
         subject: assignment.subject ? { ...assignment.subject, _id: assignment.subject.id } : null,
-        section: assignment.sectionId ? (sectionMap.get(assignment.sectionId) || null) : null,
-        class: cls ? {
-          ...cls,
-          _id: cls.id,
-          students
-        } : null
+        section: null,
+        class: cls
+          ? {
+              ...cls,
+              _id: cls.id,
+              students: classStudentsMap.get(cls.id) || [],
+            }
+          : null,
       };
     });
 
@@ -758,6 +808,8 @@ const removeHomeRoomAssignment = async (req, res) => {
         teacher: resolvedTeacherId ? { connect: { id: resolvedTeacherId } } : { disconnect: true }
       }
     });
+
+    await invalidateClassroomsCache();
 
     return res.status(200).json({
       message: `Homeroom teacher removed from ${klass.name}.`,
@@ -832,6 +884,8 @@ const deleteAssignment = async (req, res) => {
         });
       }
     });
+
+    await invalidateClassroomsCache();
 
     return res.status(200).json({ message: 'Teacher assignment deleted successfully.' });
   } catch (error) {

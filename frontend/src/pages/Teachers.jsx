@@ -53,8 +53,8 @@ export default function Teachers() {
 
   const loadAssignments = async () => {
     try {
-      const res = await axios.get('/assignments');
-      setAssignments(res.data || []);
+      const res = await axios.get('/assignments?lean=true');
+      setAssignments(Array.isArray(res.data) ? res.data : (Array.isArray(res.data?.assignments) ? res.data.assignments : []));
     } catch (error) {
       // non-fatal
       console.error('Failed to load assignments', error?.response?.data || error.message);

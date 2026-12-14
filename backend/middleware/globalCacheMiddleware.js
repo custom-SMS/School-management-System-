@@ -112,7 +112,11 @@ const globalCacheMiddleware = async (req, res, next) => {
 
       if (isProbablyJsonResponse(payload)) {
         try {
-          await redis.set(key, JSON.stringify(payload), { ex: TTL_SECONDS });
+          const serialized = JSON.stringify(payload);
+          // Skip caching oversized responses (> 512 KB) to prevent V8 heap spikes on 512 MB containers
+          if (serialized.length <= 512 * 1024) {
+            await redis.set(key, serialized, { ex: TTL_SECONDS });
+          }
         } catch {
           // ignore cache set failures
         }
