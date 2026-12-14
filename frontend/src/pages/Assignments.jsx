@@ -118,18 +118,45 @@ export default function Assignments() {
       setSectionId('');
       setAssignmentType('SubjectTeacher');
     } catch (error) {
-      // Handle homeroom override confirmation (409 Conflict)
+      // Handle override confirmation (409 Conflict) for Homeroom or Subject Teacher
       if (error.response?.status === 409 && error.response?.data?.requiresConfirmation) {
-        const { previousTeacher, newTeacher } = error.response.data;
+        const {
+          previousTeacher,
+          newTeacher,
+          overrideType,
+          subjectName,
+          message: serverMessage,
+        } = error.response.data;
+        const isSubjectOverride =
+          overrideType === 'SubjectTeacher' ||
+          (!overrideType && assignmentType === 'SubjectTeacher');
+        const overrideTitle = isSubjectOverride
+          ? 'Subject Teacher Override'
+          : 'Homeroom Teacher Override';
+        const overrideBody = isSubjectOverride
+          ? serverMessage || (
+              <>
+                You are about to replace <strong>{previousTeacher}</strong> with{' '}
+                <strong>{newTeacher}</strong> as the{' '}
+                <strong>{subjectName || selectedSubject?.name || 'Subject'}</strong> Teacher for this class.
+              </>
+            )
+          : (
+            <>
+              You are about to replace <strong>{previousTeacher}</strong> with{' '}
+              <strong>{newTeacher}</strong> as the Homeroom Teacher for this section.
+            </>
+          );
+
         toast.warn(
           ({ closeToast }) => (
             <div className="py-1">
               <div className="font-bold text-sm text-slate-900 mb-1 flex items-center gap-1.5">
                 <span>⚠️</span>
-                <span>Homeroom Teacher Override</span>
+                <span>{overrideTitle}</span>
               </div>
               <p className="text-xs text-slate-600 mb-3 leading-relaxed">
-                You are about to replace <strong>{previousTeacher}</strong> with <strong>{newTeacher}</strong> as the Homeroom Teacher for this section.
+                {overrideBody}
               </p>
               <div className="flex items-center gap-2">
                 <button
@@ -145,7 +172,11 @@ export default function Assignments() {
                         confirmOverride: true
                       };
                       await axios.post('/assignments', payload);
-                      toast.success('Homeroom teacher replaced successfully.');
+                      toast.success(
+                        isSubjectOverride
+                          ? 'Subject teacher replaced successfully.'
+                          : 'Homeroom teacher replaced successfully.'
+                      );
                       fetchAssignments();
                       loadOptions();
                       setTeacherId('');

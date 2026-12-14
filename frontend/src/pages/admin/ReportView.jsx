@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import axios from "../../api/axios";
@@ -123,8 +123,9 @@ const SummaryCard = ({ label, value }) => (
   </div>
 );
 
-const BarCell = ({ value }) => {
-  const num = Math.min(Number(value) || 0, 100);
+const BarCell = ({ value, rawValue }) => {
+  const numericSource = rawValue !== undefined && rawValue !== null ? rawValue : String(value || '').replace('%', '');
+  const num = Math.min(Math.max(Number(numericSource) || 0, 0), 100);
   const color = num >= 80 ? "bg-emerald-500" : num >= 60 ? "bg-amber-500" : "bg-red-500";
   return (
     <div className="flex items-center gap-2">
@@ -136,6 +137,19 @@ const BarCell = ({ value }) => {
   );
 };
 
+const STATUS_BADGE = {
+  Present: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  Absent: "bg-rose-50 text-rose-700 border-rose-200",
+  Late: "bg-amber-50 text-amber-700 border-amber-200",
+};
+
+const formatDate = (value) => {
+  if (!value) return "\u2014";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "\u2014";
+  return d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+};
+
 export default function ReportView() {
   const { type } = useParams();
   const navigate = useNavigate();
@@ -144,6 +158,15 @@ export default function ReportView() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  // Attendance class drill-down drawer state
+  const [selectedClassRow, setSelectedClassRow] = useState(null);
+  const [classDetails, setClassDetails] = useState(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState("");
+  const [statusFilter, setStatusFilter] = useState("All");
+  const [sectionFilter, setSectionFilter] = useState("All");
+  const [studentSearch, setStudentSearch] = useState("");
 
   const loadData = () => {
     if (!config) { setLoading(false); return; }
@@ -156,7 +179,74 @@ export default function ReportView() {
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { loadData(); }, [type]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setSelectedClassRow(null);
+    setClassDetails(null);
+    loadData();
+  }, [type]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const loadClassDetails = (row) => {
+    if (!row?.classId) return;
+    setSelectedClassRow(row);
+    setClassDetails(null);
+    setDetailsError("");
+    setStatusFilter("All");
+    setSectionFilter("All");
+    setStudentSearch("");
+    setLoadingDetails(true);
+    axios
+      .get(`/reports/attendance/${row.classId}`)
+      .then((res) => setClassDetails(res.data))
+      .catch((err) => setDetailsError(err.response?.data?.message || "Failed to load class attendance details."))
+      .finally(() => setLoadingDetails(false));
+  };
+
+  const closeClassDetails = () => {
+    setSelectedClassRow(null);
+    setClassDetails(null);
+    setDetailsError("");
+  };
+
+  useEffect(() => {
+    if (!selectedClassRow) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") closeClassDetails();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedClassRow]);
+
+  const handleDownloadClassCSV = () => {
+    if (!classDetails) return;
+    const cls = classDetails.class || {};
+    const lines = [];
+    lines.push(`Attendance Details - ${cls.name || ""} (${cls.subject || ""})`);
+    lines.push(`Generated,${new Date().toLocaleString()}`);
+    lines.push("");
+    const hasSections = Boolean(classDetails.hasSections);
+    lines.push(hasSections ? "Date,Recorded By,Student ID,Student Name,Grade,Section,Status" : "Date,Recorded By,Student ID,Student Name,Grade,Status");
+    (classDetails.sessions || []).forEach((session) => {
+      const dateLabel = formatDate(session.date);
+      (session.records || []).forEach((rec) => {
+        const cols = hasSections
+          ? [dateLabel, session.recordedByName, rec.studentCode, rec.studentName, rec.grade, rec.sectionName || "Unassigned", rec.status]
+          : [dateLabel, session.recordedByName, rec.studentCode, rec.studentName, rec.grade, rec.status];
+        lines.push(
+          cols
+            .map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`)
+            .join(",")
+        );
+      });
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `attendance-${(cls.name || "class").toLowerCase().replace(/\s+/g, "-")}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Class attendance exported as CSV.");
+  };
 
   const handleDownloadCSV = () => {
     if (!data) return;
@@ -313,22 +403,55 @@ export default function ReportView() {
                               {c.label}
                             </th>
                           ))}
+                          {type === "attendance" && (
+                            <th className="px-4 sm:px-6 py-3 text-right text-xs font-bold uppercase tracking-wider text-gray-500">
+                              Details
+                            </th>
+                          )}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100 font-medium text-gray-700">
-                        {rows.map((row, i) => (
-                          <tr key={i} className="hover:bg-gray-50 transition">
-                            {table.columns.map((c) => (
-                              <td key={c.key} className="px-4 sm:px-6 py-3 text-sm">
-                                {c.bar ? (
-                                  <BarCell value={c.format ? c.format(row[c.key]) : plain(row[c.key])} rawValue={row[c.key]} />
-                                ) : (
-                                  c.format ? c.format(row[c.key]) : plain(row[c.key])
-                                )}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
+                        {rows.map((row, i) => {
+                          const isDrillable = type === "attendance" && Boolean(row.classId);
+                          return (
+                            <tr
+                              key={row.classId || i}
+                              onClick={isDrillable ? () => loadClassDetails(row) : undefined}
+                              onKeyDown={
+                                isDrillable
+                                  ? (e) => {
+                                      if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        loadClassDetails(row);
+                                      }
+                                    }
+                                  : undefined
+                              }
+                              tabIndex={isDrillable ? 0 : undefined}
+                              role={isDrillable ? "button" : undefined}
+                              className={`transition ${
+                                isDrillable
+                                  ? "cursor-pointer hover:bg-indigo-50/50 focus:bg-indigo-50/60 focus:outline-none"
+                                  : "hover:bg-gray-50"
+                              }`}
+                            >
+                              {table.columns.map((c) => (
+                                <td key={c.key} className="px-4 sm:px-6 py-3 text-sm">
+                                  {c.bar ? (
+                                    <BarCell value={c.format ? c.format(row[c.key]) : plain(row[c.key])} rawValue={row[c.key]} />
+                                  ) : (
+                                    c.format ? c.format(row[c.key]) : plain(row[c.key])
+                                  )}
+                                </td>
+                              ))}
+                              {type === "attendance" && (
+                                <td className="px-4 sm:px-6 py-3 text-right text-xs font-bold text-indigo-600">
+                                  {row.classId ? "View Details →" : "—"}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -393,6 +516,261 @@ export default function ReportView() {
               );
             })()}
         </>
+      )}
+
+      {/* Attendance Class Drill-Down Drawer */}
+      {selectedClassRow && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]"
+          onClick={closeClassDetails}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Attendance details for ${selectedClassRow.className}`}
+            className="relative flex h-full w-full max-w-3xl flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-6 py-5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+                  Class Attendance Details
+                </p>
+                <h3 className="text-xl font-black text-gray-900 truncate mt-0.5">
+                  {classDetails?.class?.name || selectedClassRow.className}
+                  {(classDetails?.class?.subject || selectedClassRow.subject) && (
+                    <span className="ml-2 text-sm font-semibold text-gray-500">
+                      • {classDetails?.class?.subject || selectedClassRow.subject}
+                    </span>
+                  )}
+                </h3>
+                {classDetails?.class?.branchName && (
+                  <p className="text-xs text-gray-500 mt-0.5">Branch: {classDetails.class.branchName}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadClassCSV}
+                  disabled={!classDetails}
+                  className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-bold text-gray-700 hover:bg-gray-100 transition disabled:opacity-40"
+                >
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={closeClassDetails}
+                  aria-label="Close details"
+                  className="rounded-lg border border-gray-200 p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-900 transition"
+                >
+                  <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {/* Drawer Body */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {loadingDetails ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[1, 2, 3, 4].map((i) => (
+                      <div key={i} className="h-16 rounded-xl bg-gray-100 animate-pulse" />
+                    ))}
+                  </div>
+                  <div className="h-48 rounded-xl bg-gray-100 animate-pulse" />
+                </div>
+              ) : detailsError ? (
+                <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center">
+                  <p className="text-sm font-semibold text-red-700">{detailsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => loadClassDetails(selectedClassRow)}
+                    className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 transition"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : classDetails ? (
+                <>
+                  {/* Class Summary */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <SummaryCard label="Sessions" value={classDetails.summary?.totalSessions ?? 0} />
+                    <SummaryCard label="Present" value={classDetails.summary?.present ?? 0} />
+                    <SummaryCard label="Absent" value={classDetails.summary?.absent ?? 0} />
+                    <SummaryCard label="Late" value={classDetails.summary?.late ?? 0} />
+                    <SummaryCard label="Rate" value={pct(classDetails.summary?.attendanceRate)} />
+                  </div>
+
+                  {/* Section Breakdown (when sections exist) */}
+                  {classDetails.hasSections && (classDetails.sections || []).length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                        By Section
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSectionFilter("All")}
+                          className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition ${
+                            sectionFilter === "All"
+                              ? "bg-indigo-600 text-white border-indigo-600"
+                              : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                          }`}
+                        >
+                          All Sections
+                        </button>
+                        {classDetails.sections.map((sec) => (
+                          <button
+                            key={sec.id}
+                            type="button"
+                            onClick={() => setSectionFilter(sec.name)}
+                            className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition ${
+                              sectionFilter === sec.name
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                            }`}
+                          >
+                            {sec.name}
+                            <span className={`ml-1.5 ${sectionFilter === sec.name ? "text-indigo-100" : "text-gray-400"}`}>
+                              ({pct(sec.attendanceRate)})
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Filters */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {["All", "Absent", "Late", "Present"].map((status) => (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => setStatusFilter(status)}
+                          className={`rounded-full px-3 py-1 text-xs font-bold border transition ${
+                            statusFilter === status
+                              ? "bg-gray-900 text-white border-gray-900"
+                              : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"
+                          }`}
+                        >
+                          {status}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={studentSearch}
+                      onChange={(e) => setStudentSearch(e.target.value)}
+                      placeholder="Search student name or ID…"
+                      className="w-full sm:w-64 rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2 text-xs text-gray-900 outline-none focus:border-gray-400 focus:bg-white"
+                    />
+                  </div>
+
+                  {/* Sessions List */}
+                  {(classDetails.sessions || []).length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-gray-300 py-12 text-center text-sm text-gray-500">
+                      No attendance sessions recorded for this class.
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {classDetails.sessions.map((session) => {
+                        const query = studentSearch.trim().toLowerCase();
+                        const filteredRecords = (session.records || []).filter((rec) => {
+                          const matchesStatus = statusFilter === "All" || rec.status === statusFilter;
+                          const matchesSection =
+                            !classDetails.hasSections ||
+                            sectionFilter === "All" ||
+                            (rec.sectionName || "Unassigned") === sectionFilter;
+                          const matchesQuery =
+                            !query ||
+                            rec.studentName.toLowerCase().includes(query) ||
+                            String(rec.studentCode || "").toLowerCase().includes(query);
+                          return matchesStatus && matchesSection && matchesQuery;
+                        });
+
+                        return (
+                          <div key={session.id} className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-gray-50 px-4 py-3">
+                              <div>
+                                <p className="text-sm font-bold text-gray-900">{formatDate(session.date)}</p>
+                                <p className="text-xs text-gray-500">
+                                  Recorded by {session.recordedByName}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-700 border border-emerald-200">
+                                  {session.present} Present
+                                </span>
+                                <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-rose-700 border border-rose-200">
+                                  {session.absent} Absent
+                                </span>
+                                <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-amber-700 border border-amber-200">
+                                  {session.late} Late
+                                </span>
+                                <span className="text-gray-700 ml-1">{pct(session.attendanceRate)}</span>
+                              </div>
+                            </div>
+
+                            {filteredRecords.length === 0 ? (
+                              <div className="px-4 py-6 text-center text-xs text-gray-400">
+                                No matching student records in this session.
+                              </div>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="border-b border-gray-100 bg-white text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                                    <tr>
+                                      <th className="px-4 py-2.5">Student ID</th>
+                                      <th className="px-4 py-2.5">Student Name</th>
+                                      <th className="px-4 py-2.5">Grade</th>
+                                      {classDetails.hasSections && (
+                                        <th className="px-4 py-2.5">Section</th>
+                                      )}
+                                      <th className="px-4 py-2.5 text-right">Status</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-gray-100">
+                                    {filteredRecords.map((rec) => (
+                                      <tr key={rec.id} className="hover:bg-gray-50/70">
+                                        <td className="px-4 py-2.5 font-mono text-gray-500">{rec.studentCode}</td>
+                                        <td className="px-4 py-2.5 font-semibold text-gray-900">{rec.studentName}</td>
+                                        <td className="px-4 py-2.5 text-gray-600">{rec.grade}</td>
+                                        {classDetails.hasSections && (
+                                          <td className="px-4 py-2.5">
+                                            <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                              {rec.sectionName || "Unassigned"}
+                                            </span>
+                                          </td>
+                                        )}
+                                        <td className="px-4 py-2.5 text-right">
+                                          <span
+                                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                              STATUS_BADGE[rec.status] || "bg-gray-100 text-gray-700 border-gray-200"
+                                            }`}
+                                          >
+                                            {rec.status}
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
       )}
     </AdminLayout>
   );

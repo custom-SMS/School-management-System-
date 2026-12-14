@@ -1,5 +1,6 @@
 const prisma = require('../prisma');
 const { sendSafeError } = require('../utils/errorHandler');
+const { hasAdminBranchAccess } = require('../utils/branchAuth');
 
 const normalizeLabel = (value) => {
   const label = String(value ?? '').trim();
@@ -114,18 +115,42 @@ const getAcademicReport = async (req, res) => {
 const getAttendanceReport = async (req, res) => {
   try {
     const where = {};
-    if (req.branchFilter && Object.keys(req.branchFilter).length > 0) {
-      where.class = { ...(req.branchFilter || {}) };
+    const targetBranchId =
+      req.branchFilter?.branchId ||
+      (req.query.branchId && req.query.branchId !== 'all' ? req.query.branchId : null) ||
+      (req.headers['x-branch-id'] && req.headers['x-branch-id'] !== 'all' ? req.headers['x-branch-id'] : null);
+
+    if (targetBranchId) {
+      where.class = { branchId: targetBranchId };
     }
-    if (req.academicYearFilter && Object.keys(req.academicYearFilter).length > 0) {
-      Object.assign(where, req.academicYearFilter);
+
+    if (req.academicYearFilter?.academicYearId) {
+      const yearId = req.academicYearFilter.academicYearId;
+      where.OR = [
+        { academicYearId: yearId },
+        {
+          academicYearId: null,
+          class: {
+            academicYearId: yearId,
+            ...(targetBranchId ? { branchId: targetBranchId } : {}),
+          },
+        },
+      ];
     }
+
     const attendances = await prisma.attendance.findMany({
       where,
       include: {
-        class: { select: { id: true, name: true, subject: true } },
+        class: {
+          select: {
+            id: true,
+            name: true,
+            subject: true,
+            branch: { select: { id: true, name: true } },
+          },
+        },
         records: true,
-      }
+      },
     });
 
     let present = 0;
@@ -138,8 +163,10 @@ const getAttendanceReport = async (req, res) => {
       const classId = att.classId;
       if (!classMap.has(classId)) {
         classMap.set(classId, {
+          classId,
           className: att.class?.name || 'Unknown class',
           subject: att.class?.subject || '',
+          branchName: att.class?.branch?.name || null,
           sessions: 0, present: 0, absent: 0, late: 0, total: 0,
         });
       }
@@ -173,6 +200,225 @@ const getAttendanceReport = async (req, res) => {
         tardinessRate: totalRecords ? round((late / totalRecords) * 100) : 0,
       },
       byClass,
+    });
+  } catch (error) {
+    return sendSafeError(res, error);
+  }
+};
+
+// @desc    Detailed attendance sessions & student records for a single class
+// @route   GET /api/reports/attendance/:classId
+// @access  Private (Admin/SuperAdmin)
+const getAttendanceClassDetails = async (req, res) => {
+  try {
+    const { classId } = req.params;
+    const klass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: {
+        id: true,
+        name: true,
+        subject: true,
+        grade: true,
+        stream: true,
+        branchId: true,
+        academicYearId: true,
+        branch: { select: { id: true, name: true } },
+      },
+    });
+
+    if (!klass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (!hasAdminBranchAccess(req, klass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
+    const where = { classId };
+    if (req.academicYearFilter?.academicYearId) {
+      const yearId = req.academicYearFilter.academicYearId;
+      where.OR = [
+        { academicYearId: yearId },
+        { academicYearId: null, class: { academicYearId: yearId } },
+      ];
+    }
+
+    const [attendances, classSections, enrollments] = await Promise.all([
+      prisma.attendance.findMany({
+        where,
+        orderBy: { date: 'desc' },
+        include: {
+          recordedBy: { select: { id: true, name: true, role: true } },
+          records: {
+            include: {
+              student: {
+                select: {
+                  id: true,
+                  studentId: true,
+                  grade: true,
+                  user: { select: { name: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.section.findMany({
+        where: { classId },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.enrollment.findMany({
+        where: {
+          section: { classId },
+          ...(req.academicYearFilter?.academicYearId
+            ? { academicYearId: req.academicYearFilter.academicYearId }
+            : klass.academicYearId
+            ? { academicYearId: klass.academicYearId }
+            : {}),
+        },
+        select: {
+          studentId: true,
+          sectionId: true,
+          section: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    const studentSectionMap = new Map();
+    (enrollments || []).forEach((e) => {
+      if (e.studentId && e.section && !studentSectionMap.has(e.studentId)) {
+        studentSectionMap.set(e.studentId, {
+          sectionId: e.section.id,
+          sectionName: e.section.name,
+        });
+      }
+    });
+
+    const hasSections = (classSections || []).length > 0 || studentSectionMap.size > 0;
+    const sectionStatsMap = new Map();
+    (classSections || []).forEach((sec) => {
+      sectionStatsMap.set(sec.id, {
+        id: sec.id,
+        name: sec.name,
+        present: 0,
+        absent: 0,
+        late: 0,
+        total: 0,
+      });
+    });
+
+    const statusOrder = { Absent: 0, Late: 1, Present: 2 };
+    let totalPresent = 0;
+    let totalAbsent = 0;
+    let totalLate = 0;
+
+    const sessions = attendances.map((att) => {
+      let present = 0;
+      let absent = 0;
+      let late = 0;
+      const records = (att.records || [])
+        .map((r) => {
+          if (r.status === 'Present') present += 1;
+          else if (r.status === 'Absent') absent += 1;
+          else if (r.status === 'Late') late += 1;
+          const secInfo = studentSectionMap.get(r.studentId) || null;
+          if (hasSections) {
+            const secKey = secInfo?.sectionId || '__unassigned__';
+            const secName = secInfo?.sectionName || 'Unassigned';
+            if (!sectionStatsMap.has(secKey)) {
+              sectionStatsMap.set(secKey, {
+                id: secKey,
+                name: secName,
+                present: 0,
+                absent: 0,
+                late: 0,
+                total: 0,
+              });
+            }
+            const sb = sectionStatsMap.get(secKey);
+            sb.total += 1;
+            if (r.status === 'Present') sb.present += 1;
+            else if (r.status === 'Absent') sb.absent += 1;
+            else if (r.status === 'Late') sb.late += 1;
+          }
+          return {
+            id: r.id,
+            studentId: r.studentId,
+            studentCode: r.student?.studentId || '—',
+            studentName: r.student?.user?.name || 'Unknown Student',
+            grade: r.student?.grade || klass.grade || '—',
+            sectionId: secInfo?.sectionId || null,
+            sectionName: secInfo?.sectionName || (hasSections ? 'Unassigned' : null),
+            status: r.status,
+          };
+        })
+        .sort((a, b) => {
+          if (hasSections) {
+            const secCmp = String(a.sectionName || '').localeCompare(String(b.sectionName || ''));
+            if (secCmp !== 0) return secCmp;
+          }
+          const sa = statusOrder[a.status] ?? 3;
+          const sb = statusOrder[b.status] ?? 3;
+          if (sa !== sb) return sa - sb;
+          return a.studentName.localeCompare(b.studentName);
+        });
+
+      totalPresent += present;
+      totalAbsent += absent;
+      totalLate += late;
+      const total = records.length;
+
+      return {
+        id: att.id,
+        date: att.date,
+        locked: att.locked,
+        unlocked: att.unlocked,
+        recordedByName: att.recordedBy?.name || 'Staff',
+        present,
+        absent,
+        late,
+        total,
+        attendanceRate: total ? round(((present + late) / total) * 100) : 0,
+        tardinessRate: total ? round((late / total) * 100) : 0,
+        records,
+      };
+    });
+
+    const totalRecords = totalPresent + totalAbsent + totalLate;
+
+    const sections = hasSections
+      ? Array.from(sectionStatsMap.values())
+          .map((s) => ({
+            ...s,
+            attendanceRate: s.total ? round(((s.present + s.late) / s.total) * 100) : 0,
+          }))
+          .sort((a, b) => compareLabels(a.name, b.name))
+      : [];
+
+    res.status(200).json({
+      class: {
+        id: klass.id,
+        name: klass.name,
+        subject: klass.subject || 'General',
+        grade: klass.grade || '',
+        stream: klass.stream || '',
+        branchName: klass.branch?.name || null,
+      },
+      hasSections,
+      sections,
+      summary: {
+        totalSessions: sessions.length,
+        totalRecords,
+        present: totalPresent,
+        absent: totalAbsent,
+        late: totalLate,
+        attendanceRate: totalRecords ? round(((totalPresent + totalLate) / totalRecords) * 100) : 0,
+        absenteeismRate: totalRecords ? round((totalAbsent / totalRecords) * 100) : 0,
+        tardinessRate: totalRecords ? round((totalLate / totalRecords) * 100) : 0,
+      },
+      sessions,
     });
   } catch (error) {
     return sendSafeError(res, error);
@@ -340,6 +586,7 @@ const getFinancialReport = async (req, res) => {
 module.exports = {
   getAcademicReport,
   getAttendanceReport,
+  getAttendanceClassDetails,
   getEnrollmentReport,
   getFinancialReport,
 };

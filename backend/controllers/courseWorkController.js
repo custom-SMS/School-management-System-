@@ -26,6 +26,12 @@ const courseSelect = {
   updatedAt: true,
   classId: true,
   branchId: true,
+  branch: {
+    select: {
+      id: true,
+      name: true,
+    }
+  },
   class: {
     select: {
       id: true,
@@ -58,6 +64,12 @@ const materialSelect = {
   updatedAt: true,
   classId: true,
   branchId: true,
+  branch: {
+    select: {
+      id: true,
+      name: true,
+    }
+  },
   class: {
     select: {
       id: true,
@@ -577,6 +589,17 @@ exports.getMyMaterials = async (req, res) => {
   }
 };
 
+function resolveAdminBranchId(req) {
+  if (req.branchFilter?.branchId) {
+    return req.branchFilter.branchId;
+  }
+  const canSwitch = req.user?.role === 'SuperAdmin' || req.user?.scopeType === 'SchoolAdmin';
+  if (canSwitch && req.query?.branchId && req.query.branchId !== 'all') {
+    return String(req.query.branchId).trim();
+  }
+  return null;
+}
+
 /** POST /api/coursework/materials */
 exports.createMaterial = async (req, res) => {
   try {
@@ -588,7 +611,15 @@ exports.createMaterial = async (req, res) => {
       return res.status(400).json({ message: 'Title, subject, grade, fileUrl and fileName are required.' });
     }
 
-    const resolvedBranchId = teacher.branchId || null;
+    let classBranchId = null;
+    if (classId) {
+      const klass = await prisma.class.findUnique({
+        where: { id: classId },
+        select: { branchId: true },
+      });
+      classBranchId = klass?.branchId || null;
+    }
+    const resolvedBranchId = classBranchId || teacher.branchId || null;
 
     const item = await prisma.studyMaterial.create({
       data: {
@@ -647,15 +678,15 @@ exports.deleteMaterial = async (req, res) => {
 /** GET /api/coursework/admin/overview */
 exports.adminOverview = async (req, res) => {
   try {
-    const { branchId } = req.query;
+    const branchId = resolveAdminBranchId(req);
     const branchFilter = branchId ? { branchId } : {};
 
     const [totalMaterials, totalAssignments, totalSubmissions, activeAssignments, teachers] = await Promise.all([
       prisma.studyMaterial.count({ where: branchFilter }),
       prisma.coursework.count({ where: branchFilter }),
-      prisma.courseSubmission.count(),
+      prisma.courseSubmission.count({ where: branchId ? { coursework: { branchId } } : {} }),
       prisma.coursework.count({ where: { ...branchFilter, status: 'Published' } }),
-      prisma.teacher.count({ where: branchId ? { branchId } : {} }),
+      prisma.teacher.count({ where: branchFilter }),
     ]);
 
     const activeTeacherIds = await prisma.coursework.findMany({
@@ -690,7 +721,8 @@ exports.adminOverview = async (req, res) => {
 /** GET /api/coursework/admin/all-assignments */
 exports.adminAllAssignments = async (req, res) => {
   try {
-    const { branchId, grade, status, teacherId } = req.query;
+    const { grade, status, teacherId } = req.query;
+    const branchId = resolveAdminBranchId(req);
     const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 50 });
     if (pagination.error) {
       return res.status(400).json({ message: pagination.error });
@@ -721,7 +753,8 @@ exports.adminAllAssignments = async (req, res) => {
 /** GET /api/coursework/admin/all-materials */
 exports.adminAllMaterials = async (req, res) => {
   try {
-    const { branchId, grade, type, teacherId } = req.query;
+    const { grade, type, teacherId } = req.query;
+    const branchId = resolveAdminBranchId(req);
     const pagination = parsePagination(req.query, { defaultPage: 1, defaultLimit: 50 });
     if (pagination.error) {
       return res.status(400).json({ message: pagination.error });
@@ -752,7 +785,7 @@ exports.adminAllMaterials = async (req, res) => {
 /** GET /api/coursework/admin/teacher-compliance */
 exports.adminTeacherCompliance = async (req, res) => {
   try {
-    const { branchId } = req.query;
+    const branchId = resolveAdminBranchId(req);
     const teachers = await prisma.teacher.findMany({
       where: branchId ? { branchId } : {},
       select: {
@@ -815,15 +848,17 @@ async function resolveTargetStudent(req) {
   }
 
   if (req.user.role === 'SuperAdmin' || req.user.role === 'Admin') {
+    const branchFilter = req.branchFilter?.branchId ? { branchId: req.branchFilter.branchId } : {};
     const targetStudentId = req.query.studentId;
     if (targetStudentId) {
-      const s = await prisma.student.findUnique({
-        where: { id: targetStudentId },
+      const s = await prisma.student.findFirst({
+        where: { id: targetStudentId, ...branchFilter },
         select: { id: true, grade: true, branchId: true }
       });
       if (s) return s;
     }
     const firstStudent = await prisma.student.findFirst({
+      where: branchFilter,
       select: { id: true, grade: true, branchId: true }
     });
     if (firstStudent) return firstStudent;
@@ -840,7 +875,7 @@ exports.studentAssignments = async (req, res) => {
       where: {
         grade: student.grade,
         status: 'Published',
-        ...(student.branchId && { branchId: student.branchId }),
+        branchId: student.branchId || null,
       },
       select: {
         ...courseSelect,
@@ -864,7 +899,7 @@ exports.studentMaterials = async (req, res) => {
     const items = await prisma.studyMaterial.findMany({
       where: {
         grade: student.grade,
-        ...(student.branchId && { branchId: student.branchId }),
+        branchId: student.branchId || null,
       },
       select: materialSelect,
       orderBy: { createdAt: 'desc' },
