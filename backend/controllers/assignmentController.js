@@ -46,6 +46,7 @@ const getAssignmentOptions = async (req, res) => {
     }));
 
     const subjects = await prisma.subject.findMany({
+      where: { ...(req.branchFilter || {}) },
       orderBy: { name: 'asc' }
     });
 
