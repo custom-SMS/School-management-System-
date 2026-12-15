@@ -61,25 +61,39 @@ export default function Homeroom() {
       ) : (
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
           {homerooms.map((hm) => (
-            <div key={hm.classId} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="text-xl font-bold text-slate-900">
+            <div key={hm.classId} className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="truncate text-lg font-bold text-slate-900 sm:text-xl">
                     {hm.sectionName ? `${hm.className} — ${hm.sectionName}` : hm.className}
                     {hm.stream ? ` (${hm.stream})` : ''}
                   </h3>
-                  <p className="text-sm text-slate-500">{hm.subject || '—'}</p>
+                  <p className="mt-0.5 text-xs font-medium text-slate-500 sm:text-sm">{hm.subject || '—'}</p>
                 </div>
-                <div className="text-right">
-                  <div className="text-xs font-semibold uppercase text-slate-400">Students</div>
-                  <div className="text-lg font-bold text-slate-900">{hm.studentCount || 0}</div>
-                </div>
+                <span className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold tabular-nums text-slate-700">
+                  {hm.studentCount || 0} Students
+                </span>
               </div>
 
-              <div className="mt-4 flex flex-wrap gap-3">
-                <Link to={`/teacher/attendance?classId=${hm.classId}${hm.sectionId ? `&sectionId=${hm.sectionId}` : ''}`} className="inline-block rounded-xl bg-[#203e4f] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#172d3a] shadow-xs">Open Attendance</Link>
-                <Link to={`/teacher/homeroom/grade-review?classId=${hm.classId}${hm.sectionId ? `&sectionId=${hm.sectionId}` : ''}`} className="inline-block rounded-xl border border-slate-200 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50">Review Grades</Link>
-                <Link to={`/teacher/homeroom/report-cards?classId=${hm.classId}${hm.sectionId ? `&sectionId=${hm.sectionId}` : ''}`} className="inline-block rounded-xl border border-slate-200 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50">View Report Cards</Link>
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <Link
+                  to={`/teacher/attendance?classId=${hm.classId}${hm.sectionId ? `&sectionId=${hm.sectionId}` : ''}`}
+                  className="col-span-2 flex h-10 items-center justify-center rounded-lg bg-[#203e4f] px-3 text-xs font-bold text-white shadow-xs transition hover:bg-[#172d3a] sm:col-span-1 sm:text-sm"
+                >
+                  Open Attendance
+                </Link>
+                <Link
+                  to={`/teacher/homeroom/grade-review?classId=${hm.classId}${hm.sectionId ? `&sectionId=${hm.sectionId}` : ''}`}
+                  className="flex h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+                >
+                  Review Grades
+                </Link>
+                <Link
+                  to={`/teacher/homeroom/report-cards?classId=${hm.classId}${hm.sectionId ? `&sectionId=${hm.sectionId}` : ''}`}
+                  className="flex h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+                >
+                  Report Cards
+                </Link>
               </div>
             </div>
           ))}

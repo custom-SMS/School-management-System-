@@ -85,6 +85,17 @@ prisma.$connect()
         await prisma.$executeRawUnsafe(
           `CREATE INDEX IF NOT EXISTS "TeacherAssignment_classId_sectionId_subjectId_academicYearId_idx" ON "public"."TeacherAssignment"("classId", "sectionId", "subjectId", "academicYearId");`
         );
+        // Backfill legacy HomeRoomTeacher assignments from Section.homeroomTeacherId when sectionId is NULL
+        await prisma.$executeRawUnsafe(`
+          UPDATE "public"."TeacherAssignment" ta
+          SET "sectionId" = s.id
+          FROM "public"."Section" s
+          WHERE ta."sectionId" IS NULL
+            AND ta."assignmentType" = 'HomeRoomTeacher'
+            AND s."classId" = ta."classId"
+            AND s."homeroomTeacherId" = ta."teacherId"
+            AND s."academicYearId" = ta."academicYearId";
+        `);
       } catch (schemaErr) {
         console.warn('TeacherAssignment.sectionId startup check skipped:', schemaErr.message);
       }

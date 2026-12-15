@@ -84,12 +84,26 @@ export default function Assignments() {
   const handleQuickAssignSubject = (cs) => {
     setSubjectId(cs.subject?.id || cs.subjectId || '');
     setAssignmentType('SubjectTeacher');
-    const matchingSection = sections.find((s) => s.class?.id === cs.classId || s.className === cs.class?.name);
+    const matchingSection = cs.sectionId
+      ? { id: cs.sectionId }
+      : sections.find((s) => s.class?.id === cs.classId || s.className === cs.class?.name);
     if (matchingSection) {
       setSectionId(matchingSection._id || matchingSection.id || '');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    toast.info(`Selected ${cs.class?.name || ''} - ${cs.subject?.name || ''}. Choose a teacher above.`);
+    toast.info(`Selected ${cs.class?.name || ''}${cs.section?.name ? ` (${cs.section.name})` : ''} - ${cs.subject?.name || ''}. Choose a teacher above.`);
+  };
+
+  const handleAssignRowSection = async (assignmentId, newSectionId) => {
+    if (!newSectionId) return;
+    try {
+      const res = await axios.patch(`/assignments/${assignmentId}/section`, { sectionId: newSectionId });
+      toast.success(res.data?.message || 'Section assigned successfully.');
+      fetchAssignments();
+      loadOptions();
+    } catch (error) {
+      toast.error(error.response?.data?.message || 'Failed to assign section.');
+    }
   };
 
   const handleDeleteAssignment = async (id, teacherName) => {
@@ -547,7 +561,31 @@ export default function Assignments() {
                                 </span>
                               </td>
                               <td className="px-4 py-3.5 font-medium text-gray-700">
-                                {className} {sectionName ? `(${sectionName})` : ''}
+                                {sectionName ? (
+                                  <span>{className} ({sectionName})</span>
+                                ) : (() => {
+                                  const clsId = asgn.class?.id || asgn.class?._id || asgn.classId;
+                                  const classSections = sections.filter((s) => (s.class?.id || s.classId) === clsId);
+                                  if (classSections.length === 0) return <span>{className}</span>;
+                                  return (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span>{className}</span>
+                                      <select
+                                        aria-label={`Assign section for ${teacherName}`}
+                                        defaultValue=""
+                                        onChange={(e) => handleAssignRowSection(asgn._id || asgn.id, e.target.value)}
+                                        className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-900 outline-none focus:border-amber-500"
+                                      >
+                                        <option value="" disabled>Assign section…</option>
+                                        {classSections.map((sec) => (
+                                          <option key={sec._id || sec.id} value={sec._id || sec.id}>
+                                            Section {sec.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td className="px-4 py-3.5 text-gray-600">
                                 {subjectName}
@@ -840,7 +878,7 @@ export default function Assignments() {
                           {paginatedUnassignedSubjects.map((cs) => (
                             <tr key={cs.id || `${cs.classId}_${cs.subjectId}`} className="hover:bg-rose-50/30 transition">
                               <td className="px-4 py-3.5 font-bold text-gray-900">
-                                {cs.class?.name || '—'} {cs.class?.stream ? `(${cs.class.stream})` : ''}
+                                {cs.class?.name || '—'} {cs.section?.name ? `(${cs.section.name})` : ''} {cs.class?.stream ? `(${cs.class.stream})` : ''}
                               </td>
                               <td className="px-4 py-3.5 font-semibold text-gray-700">
                                 {cs.subject?.name || '—'} {cs.subject?.code ? `(${cs.subject.code})` : ''}

@@ -103,18 +103,24 @@ const getAssignmentOptions = async (req, res) => {
       ...mappedUnassignedClasses
     ];
 
-    // Dynamically calculate unassigned class subjects (classes & offered subjects missing a teacher assignment)
+    // Dynamically calculate unassigned class/section subjects (classes/sections & offered subjects missing a teacher assignment)
     const activeSubjectAssignments = await prisma.teacherAssignment.findMany({
       where: {
         assignmentType: 'SubjectTeacher',
         class: { ...(req.branchFilter || {}) }
       },
-      select: { classId: true, subjectId: true }
+      select: { classId: true, sectionId: true, subjectId: true }
     });
 
-    const assignedSet = new Set(
-      activeSubjectAssignments.map(a => `${a.classId}_${a.subjectId}`)
-    );
+    const assignedSectionSet = new Set();
+    const classWideAssignedSet = new Set();
+    activeSubjectAssignments.forEach((a) => {
+      if (a.sectionId) {
+        assignedSectionSet.add(`${a.classId}_${a.sectionId}_${a.subjectId}`);
+      } else {
+        classWideAssignedSet.add(`${a.classId}_${a.subjectId}`);
+      }
+    });
 
     const assignedClassSubjects = await prisma.classSubject.findMany({
       where: {
@@ -123,7 +129,15 @@ const getAssignmentOptions = async (req, res) => {
       },
       select: { classId: true, subjectId: true }
     });
-    assignedClassSubjects.forEach(cs => assignedSet.add(`${cs.classId}_${cs.subjectId}`));
+    const classSubjectAssignedSet = new Set(
+      assignedClassSubjects.map((cs) => `${cs.classId}_${cs.subjectId}`)
+    );
+
+    const sectionsByClassId = new Map();
+    mappedSections.forEach((sec) => {
+      if (!sectionsByClassId.has(sec.classId)) sectionsByClassId.set(sec.classId, []);
+      sectionsByClassId.get(sec.classId).push(sec);
+    });
 
     const normalizeGradeString = (str) => {
       const match = String(str || '').match(/\d+/);
@@ -134,18 +148,38 @@ const getAssignmentOptions = async (req, res) => {
 
     for (const cls of classes) {
       const clsGradeNormalized = normalizeGradeString(cls.name);
+      const clsSections = sectionsByClassId.get(cls.id) || [];
 
       for (const subj of subjects) {
-        const key = `${cls.id}_${subj.id}`;
-        if (assignedSet.has(key)) continue;
-
         const grades = Array.isArray(subj.gradesOffered) ? subj.gradesOffered : [];
         const isOfferedForGrade = grades.length === 0 || grades.some(g => {
           const normG = normalizeGradeString(g);
           return normG === clsGradeNormalized || cls.name.toLowerCase().includes(String(g).toLowerCase());
         });
 
-        if (isOfferedForGrade) {
+        if (!isOfferedForGrade) continue;
+
+        if (clsSections.length > 0) {
+          for (const sec of clsSections) {
+            if (
+              assignedSectionSet.has(`${cls.id}_${sec.id}_${subj.id}`) ||
+              classWideAssignedSet.has(`${cls.id}_${subj.id}`)
+            ) {
+              continue;
+            }
+            dynamicUnassignedClassSubjects.push({
+              id: `${cls.id}_${sec.id}_${subj.id}`,
+              classId: cls.id,
+              sectionId: sec.id,
+              subjectId: subj.id,
+              class: { id: cls.id, name: cls.name, stream: cls.stream },
+              section: { id: sec.id, name: sec.name },
+              subject: { id: subj.id, name: subj.name, department: subj.department, gradesOffered: subj.gradesOffered }
+            });
+          }
+        } else {
+          const key = `${cls.id}_${subj.id}`;
+          if (classWideAssignedSet.has(key) || classSubjectAssignedSet.has(key)) continue;
           dynamicUnassignedClassSubjects.push({
             id: key,
             classId: cls.id,
@@ -498,10 +532,13 @@ const createAssignment = async (req, res) => {
           where: { classId: selectedClassId, subjectId }
         });
         if (existingClassSubject) {
-          await prisma.classSubject.update({
-            where: { id: existingClassSubject.id },
-            data: { teacherId }
-          });
+          // Do not overwrite another section's teacher on ClassSubject when assigning section-specifically
+          if (!targetSectionId || !existingClassSubject.teacherId) {
+            await prisma.classSubject.update({
+              where: { id: existingClassSubject.id },
+              data: { teacherId }
+            });
+          }
         } else {
           await prisma.classSubject.create({
             data: {
@@ -927,4 +964,124 @@ const deleteAssignment = async (req, res) => {
   }
 };
 
-module.exports = { getAssignmentOptions, createAssignment, getMyAssignments, getAllAssignments, removeHomeRoomAssignment, deleteAssignment };
+const updateAssignmentSection = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { sectionId } = req.body;
+
+    if (!sectionId) {
+      return res.status(400).json({ message: 'sectionId is required.' });
+    }
+
+    const assignment = await prisma.teacherAssignment.findUnique({
+      where: { id },
+      include: {
+        class: { select: { id: true, branchId: true, name: true } },
+        teacher: { select: { id: true, branchId: true } },
+        subject: { select: { id: true, name: true } }
+      }
+    });
+
+    if (!assignment) {
+      return res.status(404).json({ message: 'Assignment not found.' });
+    }
+
+    if (isBranchScopedAdmin(req)) {
+      if (assignment.class && !hasAdminBranchAccess(req, assignment.class.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Assignment class belongs to another branch.' });
+      }
+      if (assignment.teacher && !hasAdminBranchAccess(req, assignment.teacher.branchId)) {
+        return res.status(403).json({ message: 'Access denied. Assignment teacher belongs to another branch.' });
+      }
+    }
+
+    const targetSection = await prisma.section.findUnique({
+      where: { id: sectionId },
+      include: {
+        class: { select: { id: true, branchId: true, name: true } },
+        homeroomTeacher: { include: { user: { select: { name: true } } } }
+      }
+    });
+
+    if (!targetSection) {
+      return res.status(404).json({ message: 'Section not found.' });
+    }
+    if (assignment.classId && targetSection.classId !== assignment.classId) {
+      return res.status(400).json({ message: 'Selected section does not belong to this assignment class.' });
+    }
+    if (isBranchScopedAdmin(req) && !hasAdminBranchAccess(req, targetSection.class?.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Section belongs to another branch.' });
+    }
+
+    if (assignment.assignmentType === 'HomeRoomTeacher') {
+      const homeroomCheck = await ensureHomeroomAssignmentAllowed(prisma, {
+        teacherId: assignment.teacherId,
+        classId: targetSection.classId,
+        excludeSectionId: targetSection.id,
+        academicYearId: assignment.academicYearId
+      });
+      if (!homeroomCheck.ok) {
+        return res.status(400).json({ message: homeroomCheck.message });
+      }
+      if (targetSection.homeroomTeacherId && targetSection.homeroomTeacherId !== assignment.teacherId) {
+        const prevName = targetSection.homeroomTeacher?.user?.name || targetSection.homeroomTeacher?.teacherId || 'another teacher';
+        return res.status(409).json({
+          message: `Section ${targetSection.name} already has a homeroom teacher (${prevName}).`
+        });
+      }
+    } else if (assignment.assignmentType === 'SubjectTeacher' && assignment.subjectId) {
+      const conflict = await prisma.teacherAssignment.findFirst({
+        where: {
+          id: { not: assignment.id },
+          classId: targetSection.classId,
+          sectionId: targetSection.id,
+          subjectId: assignment.subjectId,
+          assignmentType: 'SubjectTeacher',
+          academicYearId: assignment.academicYearId,
+          teacherId: { not: assignment.teacherId }
+        },
+        include: { teacher: { include: { user: { select: { name: true } } } } }
+      });
+      if (conflict) {
+        const prevName = conflict.teacher?.user?.name || 'another teacher';
+        return res.status(409).json({
+          message: `${assignment.subject?.name || 'This subject'} in Section ${targetSection.name} is already assigned to ${prevName}.`
+        });
+      }
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.teacherAssignment.update({
+        where: { id: assignment.id },
+        data: { sectionId: targetSection.id },
+        include: {
+          section: { select: { id: true, name: true } }
+        }
+      });
+
+      if (assignment.assignmentType === 'HomeRoomTeacher') {
+        await tx.section.update({
+          where: { id: targetSection.id },
+          data: { homeroomTeacherId: assignment.teacherId }
+        });
+      }
+
+      return saved;
+    });
+
+    await invalidateClassroomsCache();
+
+    return res.status(200).json({
+      message: `Assigned to Section ${targetSection.name}.`,
+      assignment: {
+        ...updated,
+        _id: updated.id,
+        section: updated.section ? { ...updated.section, _id: updated.section.id } : null
+      }
+    });
+  } catch (error) {
+    return sendSafeError(res, error);
+  }
+};
+
+module.exports = { getAssignmentOptions, createAssignment, getMyAssignments, getAllAssignments, updateAssignmentSection, removeHomeRoomAssignment, deleteAssignment };
