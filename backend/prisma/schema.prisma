@@ -400,8 +400,9 @@ model Section {
   capacity          Int           @default(30)
   createdAt         DateTime      @default(now())
 
-  enrollments Enrollment[]
-  timetables  Timetable[]
+  enrollments        Enrollment[]
+  timetables         Timetable[]
+  teacherAssignments TeacherAssignment[]
 
   @@unique([classId, name, academicYearId])
   @@index([academicYearId])
@@ -509,6 +510,8 @@ model TeacherAssignment {
   teacher        Teacher        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   classId        String?
   class          Class?         @relation(fields: [classId], references: [id])
+  sectionId      String?
+  section        Section?       @relation(fields: [sectionId], references: [id], onDelete: SetNull)
   subjectId      String?
   subject        Subject?       @relation(fields: [subjectId], references: [id])
   assignmentType AssignmentType @default(SubjectTeacher)
@@ -523,6 +526,8 @@ model TeacherAssignment {
 
   @@index([teacherId])
   @@index([classId])
+  @@index([sectionId])
+  @@index([classId, sectionId, subjectId, academicYearId])
   @@index([teacherId, assignmentType])
   @@index([teacherId, academicYearId])
   @@index([classId, academicYearId])
