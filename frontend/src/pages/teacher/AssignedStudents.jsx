@@ -77,11 +77,18 @@ export default function AssignedStudents() {
     return Array.from(map.values());
   }, [classes]);
 
-  const filtered = students.filter((s) => classFilter === 'all' || s.classId === classFilter);
+  const filtered = useMemo(
+    () => students.filter((s) => classFilter === 'all' || s.classId === classFilter),
+    [students, classFilter],
+  );
+
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
   const startIndex = (safePage - 1) * pageSize;
-  const paginatedStudents = filtered.slice(startIndex, startIndex + pageSize);
+  const paginatedStudents = useMemo(
+    () => filtered.slice(startIndex, startIndex + pageSize),
+    [filtered, startIndex, pageSize],
+  );
 
   const toggle = (id) =>
     setSelected((prev) => {
@@ -180,12 +187,12 @@ export default function AssignedStudents() {
                   </tr>
                 ))
               ) : error ? (
-                <tr><td colSpan="5" className="py-10 text-center">
+                <tr><td colSpan="6" className="py-10 text-center">
                   <p className="font-semibold text-rose-600">Could not load student data.</p>
                   <p className="mt-1 text-sm text-slate-400">The server may be unavailable. Please refresh and try again.</p>
                 </td></tr>
               ) : filtered.length === 0 ? (
-                <tr><td colSpan="5" className="py-10 text-center text-slate-400">No students match the current filters.</td></tr>
+                <tr><td colSpan="6" className="py-10 text-center text-slate-400">No students match the current filters.</td></tr>
               ) : (
                 paginatedStudents.map((s) => (
                   <tr key={s.id} className="text-slate-700">
@@ -220,9 +227,9 @@ export default function AssignedStudents() {
             </tbody>
           </table>
         </div>
-        {!loading && !error && filtered.length > 0 && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500">
-            <div className="flex items-center gap-2">
+        {!loading && !error && filtered.length > 0 ? (
+          <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
               <span>
                 Showing <strong className="text-slate-700">{startIndex + 1}</strong>–
                 <strong className="text-slate-700">{Math.min(startIndex + pageSize, filtered.length)}</strong> of{' '}
@@ -234,17 +241,18 @@ export default function AssignedStudents() {
                 onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
                 className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 outline-none"
               >
+                <option value={10}>10 / page</option>
                 <option value={15}>15 / page</option>
                 <option value={25}>25 / page</option>
                 <option value={50}>50 / page</option>
               </select>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-1.5 sm:justify-end">
               <button
                 type="button"
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 disabled={safePage <= 1}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
               >
                 Previous
               </button>
@@ -255,12 +263,14 @@ export default function AssignedStudents() {
                 type="button"
                 onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 disabled={safePage >= totalPages}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
               >
                 Next
               </button>
             </div>
           </div>
+        ) : (
+          !loading && !error && <p className="mt-4 text-xs text-slate-400">Showing 0 of {students.length} students</p>
         )}
       </div>
     </TeacherLayout>
