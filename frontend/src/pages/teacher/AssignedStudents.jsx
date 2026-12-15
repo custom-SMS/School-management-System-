@@ -12,6 +12,8 @@ export default function AssignedStudents() {
   const [classFilter, setClassFilter] = useState('all');
   const [selected, setSelected] = useState(() => new Set());
   const [sending, setSending] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
   useEffect(() => {
     axios
@@ -65,7 +67,18 @@ export default function AssignedStudents() {
     return Array.from(map.values());
   }, [classes]);
 
-  const filtered = students.filter((s) => classFilter === 'all' || s.classId === classFilter);
+  const filtered = useMemo(
+    () => students.filter((s) => classFilter === 'all' || s.classId === classFilter),
+    [students, classFilter],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const paginatedStudents = useMemo(
+    () => filtered.slice(startIndex, startIndex + pageSize),
+    [filtered, startIndex, pageSize],
+  );
 
   const toggle = (id) =>
     setSelected((prev) => {
@@ -118,7 +131,7 @@ export default function AssignedStudents() {
       <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <label className="text-xs font-semibold uppercase text-slate-400">Filter by Class</label>
-          <select value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none">
+          <select value={classFilter} onChange={(e) => { setClassFilter(e.target.value); setCurrentPage(1); }} className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none">
             <option value="all">All Classes</option>
             {classesFilterOptions.map((c) => <option key={c.id} value={c.id}>{c.name} {c.stream ? `(${c.stream})` : ''}</option>)}
           </select>
@@ -171,7 +184,7 @@ export default function AssignedStudents() {
               ) : filtered.length === 0 ? (
                 <tr><td colSpan="5" className="py-10 text-center text-slate-400">No students match the current filters.</td></tr>
               ) : (
-                filtered.map((s) => (
+                paginatedStudents.map((s) => (
                   <tr key={s.id} className="text-slate-700">
                     <td className="px-4 py-4"><input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} /></td>
                     <td className="px-4 py-4">
@@ -204,7 +217,51 @@ export default function AssignedStudents() {
             </tbody>
           </table>
         </div>
-        <p className="mt-4 text-xs text-slate-400">Showing {filtered.length} of {students.length} students</p>
+        {filtered.length > 0 ? (
+          <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
+              <span>
+                Showing <strong className="text-slate-700">{startIndex + 1}</strong>–
+                <strong className="text-slate-700">{Math.min(startIndex + pageSize, filtered.length)}</strong> of{' '}
+                <strong className="text-slate-700">{filtered.length}</strong> students
+              </span>
+              <select
+                aria-label="Students per page"
+                value={pageSize}
+                onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 outline-none"
+              >
+                <option value={10}>10 / page</option>
+                <option value={15}>15 / page</option>
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-between gap-1.5 sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="px-2 font-semibold text-slate-700">
+                Page {safePage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-slate-400">Showing 0 of {students.length} students</p>
+        )}
       </div>
     </TeacherLayout>
   );
