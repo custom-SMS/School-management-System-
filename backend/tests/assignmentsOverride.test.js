@@ -145,6 +145,7 @@ describe('SubjectTeacher vs HomeRoomTeacher Override', () => {
     expect(prisma.teacherAssignment.deleteMany).toHaveBeenCalledWith({
       where: {
         classId: 'class-1',
+        sectionId: 'sec-1',
         subjectId: 'subj-1',
         assignmentType: 'SubjectTeacher',
         academicYearId: 'year-1',
@@ -184,6 +185,142 @@ describe('SubjectTeacher vs HomeRoomTeacher Override', () => {
     expect(prisma.subject.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { branchId: 'branch-1' },
+      })
+    );
+  });
+
+  it('allows assigning a different SubjectTeacher to Section B when Section A already has a teacher for the same subject', async () => {
+    const cookie = createAuthCookie({
+      _id: 'admin-1',
+      role: 'Admin',
+      scopeType: 'BranchAdmin',
+      branchId: 'branch-1',
+    });
+
+    prisma.section.findUnique.mockResolvedValueOnce({
+      id: 'sec-2',
+      name: 'B',
+      classId: 'class-1',
+      homeroomTeacherId: null,
+      class: { id: 'class-1', name: 'Grade 1', branchId: 'branch-1' },
+    });
+    prisma.teacher.findUnique.mockResolvedValueOnce({
+      id: 't-sec-b',
+      branchId: 'branch-1',
+      user: { name: 'Teacher B' },
+    });
+    prisma.teacherAssignment.findFirst.mockResolvedValue(null);
+    prisma.teacherAssignment.deleteMany.mockResolvedValue({ count: 0 });
+    prisma.teacherAssignment.create.mockResolvedValue({
+      id: 'assign-sec-b',
+      teacherId: 't-sec-b',
+      classId: 'class-1',
+      sectionId: 'sec-2',
+      subjectId: 'subj-1',
+      assignedById: 'admin-1',
+    });
+    prisma.classSubject.findFirst.mockResolvedValue(null);
+    prisma.classSubject.create.mockResolvedValue({ id: 'cs-1' });
+
+    const res = await request(app)
+      .post('/api/assignments')
+      .set('Cookie', [cookie])
+      .send({
+        teacherId: 't-sec-b',
+        subjectId: 'subj-1',
+        sectionId: 'sec-2',
+        assignmentType: 'SubjectTeacher',
+      });
+
+    expect(res.statusCode).toBe(201);
+    expect(prisma.teacherAssignment.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          classId: 'class-1',
+          sectionId: 'sec-2',
+          subjectId: 'subj-1',
+          assignmentType: 'SubjectTeacher',
+        }),
+      })
+    );
+    expect(prisma.teacherAssignment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          teacherId: 't-sec-b',
+          classId: 'class-1',
+          sectionId: 'sec-2',
+          subjectId: 'subj-1',
+        }),
+      })
+    );
+  });
+
+  it('allows assigning a different HomeRoomTeacher to Section B when Section A already has a homeroom teacher', async () => {
+    const cookie = createAuthCookie({
+      _id: 'admin-1',
+      role: 'Admin',
+      scopeType: 'BranchAdmin',
+      branchId: 'branch-1',
+    });
+
+    prisma.section.findUnique
+      .mockResolvedValueOnce({
+        id: 'sec-2',
+        name: 'B',
+        classId: 'class-1',
+        homeroomTeacherId: null,
+        class: { id: 'class-1', name: 'Grade 1', branchId: 'branch-1' },
+      })
+      .mockResolvedValueOnce({
+        id: 'sec-2',
+        name: 'B',
+        classId: 'class-1',
+        homeroomTeacherId: null,
+        homeroomTeacher: null,
+        class: { name: 'Grade 1' },
+      });
+    prisma.teacher.findUnique.mockResolvedValueOnce({
+      id: 't-hr-b',
+      branchId: 'branch-1',
+      user: { name: 'Homeroom B' },
+    });
+    prisma.class.findMany.mockResolvedValue([]);
+    prisma.section.findMany.mockResolvedValue([]);
+    prisma.teacherAssignment.findMany.mockResolvedValue([]);
+    prisma.teacherAssignment.deleteMany.mockResolvedValue({ count: 0 });
+    prisma.teacherAssignment.findFirst.mockResolvedValue(null);
+    prisma.teacherAssignment.create.mockResolvedValue({
+      id: 'assign-hr-b',
+      teacherId: 't-hr-b',
+      classId: 'class-1',
+      sectionId: 'sec-2',
+      subjectId: null,
+      assignedById: 'admin-1',
+    });
+    prisma.section.update.mockResolvedValue({ id: 'sec-2', homeroomTeacherId: 't-hr-b' });
+
+    const res = await request(app)
+      .post('/api/assignments')
+      .set('Cookie', [cookie])
+      .send({
+        teacherId: 't-hr-b',
+        sectionId: 'sec-2',
+        assignmentType: 'HomeRoomTeacher',
+      });
+
+    expect(res.statusCode).toBe(201);
+    expect(prisma.section.update).toHaveBeenCalledWith({
+      where: { id: 'sec-2' },
+      data: { homeroomTeacherId: 't-hr-b' },
+    });
+    expect(prisma.teacherAssignment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          teacherId: 't-hr-b',
+          classId: 'class-1',
+          sectionId: 'sec-2',
+          assignmentType: 'HomeRoomTeacher',
+        }),
       })
     );
   });

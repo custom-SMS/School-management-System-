@@ -308,7 +308,8 @@ const createAssignment = async (req, res) => {
       const homeroomCheck = await ensureHomeroomAssignmentAllowed(prisma, {
         teacherId,
         classId: classIdForCheck,
-        excludeSectionId: resolvedSection ? resolvedSection.id : null
+        excludeSectionId: resolvedSection ? resolvedSection.id : null,
+        academicYearId: activeYear.id
       });
 
       if (!homeroomCheck.ok) {
@@ -377,11 +378,14 @@ const createAssignment = async (req, res) => {
       }
     }
 
+    const targetSectionId = resolvedSection ? resolvedSection.id : null;
+
     if (assignmentType === 'SubjectTeacher' && !confirmOverride) {
       for (const selectedClass of resolvedClasses) {
         const existingSubjectAssignment = await prisma.teacherAssignment.findFirst({
           where: {
             classId: selectedClass.id,
+            sectionId: targetSectionId,
             subjectId,
             assignmentType: 'SubjectTeacher',
             academicYearId: activeYear.id,
@@ -389,7 +393,8 @@ const createAssignment = async (req, res) => {
           },
           include: {
             teacher: { include: { user: { select: { name: true } } } },
-            subject: { select: { name: true } }
+            subject: { select: { name: true } },
+            section: { select: { name: true } }
           }
         });
 
@@ -401,9 +406,10 @@ const createAssignment = async (req, res) => {
           });
           const newTeacherName = newTeacher?.user?.name || newTeacher?.teacherId || 'Unknown';
           const subjName = existingSubjectAssignment.subject?.name || 'this subject';
+          const sectionSuffix = resolvedSection?.name ? ` (Section ${resolvedSection.name})` : '';
 
           return res.status(409).json({
-            message: `${subjName} in this class is already assigned to ${previousTeacherName}. Assigning ${newTeacherName} will replace them. Do you want to proceed?`,
+            message: `${subjName} in this class${sectionSuffix} is already assigned to ${previousTeacherName}. Assigning ${newTeacherName} will replace them. Do you want to proceed?`,
             requiresConfirmation: true,
             overrideType: 'SubjectTeacher',
             subjectName: subjName,
@@ -419,12 +425,24 @@ const createAssignment = async (req, res) => {
       const selectedClassId = selectedClass.id;
 
       if (assignmentType === 'SubjectTeacher') {
-        // Clear any previous teacher assigned to the same subject in this class for the active year
+        // Clear any previous teacher assigned to the same subject in this class/section for the active year
         await prisma.teacherAssignment.deleteMany({
           where: {
             classId: selectedClassId,
+            sectionId: targetSectionId,
             subjectId,
             assignmentType: 'SubjectTeacher',
+            academicYearId: activeYear.id,
+            teacherId: { not: teacherId }
+          }
+        });
+      } else if (assignmentType === 'HomeRoomTeacher' && targetSectionId) {
+        // Clear any previous homeroom assignment for this specific section only
+        await prisma.teacherAssignment.deleteMany({
+          where: {
+            classId: selectedClassId,
+            sectionId: targetSectionId,
+            assignmentType: 'HomeRoomTeacher',
             academicYearId: activeYear.id,
             teacherId: { not: teacherId }
           }
@@ -432,19 +450,27 @@ const createAssignment = async (req, res) => {
       }
 
       let assignment = await prisma.teacherAssignment.findFirst({
-        where: { teacherId, classId: selectedClassId, subjectId, assignmentType, academicYearId: activeYear.id }
+        where: {
+          teacherId,
+          classId: selectedClassId,
+          sectionId: targetSectionId,
+          subjectId,
+          assignmentType,
+          academicYearId: activeYear.id
+        }
       });
 
       if (assignment) {
         assignment = await prisma.teacherAssignment.update({
           where: { id: assignment.id },
-          data: { notes, assignmentType, subjectId }
+          data: { notes, assignmentType, subjectId, sectionId: targetSectionId }
         });
       } else {
         assignment = await prisma.teacherAssignment.create({
           data: {
             teacherId,
             classId: selectedClassId,
+            sectionId: targetSectionId,
             subjectId,
             notes,
             assignmentType,
@@ -558,9 +584,13 @@ const getMyAssignments = async (req, res) => {
       let formattedSections = [];
 
       if (cls) {
+        const scopedSections = assignment.sectionId
+          ? (cls.sections || []).filter((s) => s.id === assignment.sectionId)
+          : (cls.sections || []);
+
         // Map student to section metadata
         const studentToSection = new Map();
-        (cls.sections || []).forEach(section => {
+        scopedSections.forEach(section => {
           (section.enrollments || []).forEach(e => {
             if (e.student) {
               studentToSection.set(e.student.id, {
@@ -572,10 +602,10 @@ const getMyAssignments = async (req, res) => {
         });
 
         // Prefer students from section enrollments; fall back to direct M2M
-        const enrolledStudents = (cls.sections || [])
+        const enrolledStudents = scopedSections
           .flatMap(section => (section.enrollments || []).map(e => e.student).filter(Boolean));
 
-        const source = enrolledStudents.length > 0 ? enrolledStudents : (cls.students || []);
+        const source = enrolledStudents.length > 0 ? enrolledStudents : (assignment.sectionId ? [] : (cls.students || []));
 
         // De-duplicate by id
         const seen = new Set();
@@ -593,7 +623,7 @@ const getMyAssignments = async (req, res) => {
             };
           });
 
-        formattedSections = (cls.sections || []).map(s => ({
+        formattedSections = scopedSections.map(s => ({
           _id: s.id,
           id: s.id,
           name: s.name
@@ -633,6 +663,7 @@ const getAllAssignments = async (req, res) => {
         id: true,
         teacherId: true,
         classId: true,
+        sectionId: true,
         subjectId: true,
         assignmentType: true,
         notes: true,
@@ -646,6 +677,7 @@ const getAllAssignments = async (req, res) => {
           },
         },
         subject: { select: { id: true, name: true } },
+        section: { select: { id: true, name: true } },
         class: {
           select: {
             id: true,
@@ -742,7 +774,7 @@ const getAllAssignments = async (req, res) => {
             }
           : null,
         subject: assignment.subject ? { ...assignment.subject, _id: assignment.subject.id } : null,
-        section: null,
+        section: assignment.section ? { ...assignment.section, _id: assignment.section.id } : null,
         class: cls
           ? {
               ...cls,
@@ -872,7 +904,9 @@ const deleteAssignment = async (req, res) => {
 
       if (assignment.assignmentType === 'HomeRoomTeacher' && assignment.classId && assignment.teacherId) {
         await tx.section.updateMany({
-          where: { classId: assignment.classId, homeroomTeacherId: assignment.teacherId },
+          where: assignment.sectionId
+            ? { id: assignment.sectionId, homeroomTeacherId: assignment.teacherId }
+            : { classId: assignment.classId, homeroomTeacherId: assignment.teacherId },
           data: { homeroomTeacherId: null }
         });
         const { resolveClassHomeroomTeacherId } = require('../utils/homeroomGuard');

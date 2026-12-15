@@ -109,9 +109,21 @@ const buildConflictEntries = async (prisma, teacherId, excludeSectionId = null, 
         teacherId,
         assignmentType: 'HomeRoomTeacher',
         ...yearFilter,
-        ...(excludeClassId ? { classId: { not: excludeClassId } } : {})
+        ...(excludeClassId ? { classId: { not: excludeClassId } } : {}),
+        ...(excludeSectionId ? { OR: [{ sectionId: null }, { sectionId: { not: excludeSectionId } }] } : {})
       },
-      select: { classId: true }
+      select: {
+        classId: true,
+        sectionId: true,
+        section: {
+          select: {
+            id: true,
+            name: true,
+            classId: true,
+            class: { select: { name: true } }
+          }
+        }
+      }
     })
   ]);
 
@@ -138,11 +150,21 @@ const buildConflictEntries = async (prisma, teacherId, excludeSectionId = null, 
     })),
     ...teacherAssignments
       .filter((item) => item.classId)
-      .map((item) => ({
-        type: 'class',
-        classId: item.classId,
-        label: formatClassLabel(assignmentClassMap.get(item.classId) || 'Unknown class')
-      }))
+      .map((item) => {
+        if (item.sectionId) {
+          return {
+            type: 'section',
+            sectionId: item.sectionId,
+            classId: item.classId,
+            label: formatSectionLabel(item.section || { className: assignmentClassMap.get(item.classId) || 'Unknown class' })
+          };
+        }
+        return {
+          type: 'class',
+          classId: item.classId,
+          label: formatClassLabel(assignmentClassMap.get(item.classId) || 'Unknown class')
+        };
+      })
   ];
 
   const seen = new Set();
