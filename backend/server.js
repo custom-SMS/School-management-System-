@@ -71,7 +71,25 @@ app.get('/api-docs.json', (req, res) => {
 
 // Connect to PostgreSQL database via Prisma
 prisma.$connect()
-  .then(() => console.log('PostgreSQL database connected via Prisma'))
+  .then(async () => {
+    console.log('PostgreSQL database connected via Prisma');
+    // Ensure TeacherAssignment.sectionId exists even if Render deploys without running prisma migrate deploy
+    if (process.env.NODE_ENV !== 'test' && require.main === module) {
+      try {
+        await prisma.$executeRawUnsafe(
+          `ALTER TABLE "public"."TeacherAssignment" ADD COLUMN IF NOT EXISTS "sectionId" TEXT;`
+        );
+        await prisma.$executeRawUnsafe(
+          `CREATE INDEX IF NOT EXISTS "TeacherAssignment_sectionId_idx" ON "public"."TeacherAssignment"("sectionId");`
+        );
+        await prisma.$executeRawUnsafe(
+          `CREATE INDEX IF NOT EXISTS "TeacherAssignment_classId_sectionId_subjectId_academicYearId_idx" ON "public"."TeacherAssignment"("classId", "sectionId", "subjectId", "academicYearId");`
+        );
+      } catch (schemaErr) {
+        console.warn('TeacherAssignment.sectionId startup check skipped:', schemaErr.message);
+      }
+    }
+  })
   .catch(err => {
     console.error('Prisma connection error:', err.message || err);
     if (process.env.NODE_ENV !== 'test' && require.main === module) {
