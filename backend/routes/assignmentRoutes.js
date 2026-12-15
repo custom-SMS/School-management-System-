@@ -4,7 +4,7 @@ const { globalCacheMiddleware } = require('../middleware/globalCacheMiddleware')
 const { setCacheResource, invalidateResource } = require('../middleware/cacheMiddleware');
 
 const router = express.Router();
-const { getAssignmentOptions, createAssignment, getMyAssignments, getAllAssignments, removeHomeRoomAssignment, deleteAssignment } = require('../controllers/assignmentController');
+const { getAssignmentOptions, createAssignment, getMyAssignments, getAllAssignments, updateAssignmentSection, removeHomeRoomAssignment, deleteAssignment } = require('../controllers/assignmentController');
 const { verifyToken, checkRole, injectBranchFilter } = require('../middleware/authMiddleware');
 
 /**
@@ -113,6 +113,8 @@ router.delete('/homeroom/:classId', verifyToken, checkRole(['Admin', 'SuperAdmin
  *         description: List of all assignments
  */
 router.get('/', verifyToken, checkRole(['Admin', 'SuperAdmin']), injectBranchFilter, setCacheResource('classrooms'), globalCacheMiddleware, getAllAssignments);
+
+router.patch('/:id/section', verifyToken, checkRole(['Admin', 'SuperAdmin']), injectBranchFilter, invalidateResource('classrooms'), updateAssignmentSection);
 
 router.delete('/:id', verifyToken, checkRole(['Admin', 'SuperAdmin']), injectBranchFilter, invalidateResource('classrooms'), deleteAssignment);
 

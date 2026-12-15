@@ -126,17 +126,39 @@ export default function Gradebook() {
     const endpoint = user?.role === 'Admin' ? '/assignments' : '/assignments/me';
 
     axios.get(endpoint).then((r) => {
-      const list = Array.from(
-        new Map(
-          (r.data || [])
-            .map((a) => a.class)
-            .filter(Boolean)
-            .map((k) => {
-              const selectionKey = `${k._id}::${k.subject || 'General'}`;
-              return [selectionKey, { ...k, selectionKey }];
-            }),
-        ).values(),
-      );
+      const classMap = new Map();
+      (r.data || []).forEach((a) => {
+        const k = a.class;
+        if (!k) return;
+        const selectionKey = `${k._id}::${k.subject || 'General'}`;
+        if (!classMap.has(selectionKey)) {
+          classMap.set(selectionKey, {
+            ...k,
+            selectionKey,
+            sections: [...(k.sections || [])],
+            students: [...(k.students || [])],
+          });
+          return;
+        }
+        const existing = classMap.get(selectionKey);
+        const secIds = new Set((existing.sections || []).map((s) => s._id || s.id));
+        (k.sections || []).forEach((s) => {
+          const sid = s._id || s.id;
+          if (sid && !secIds.has(sid)) {
+            secIds.add(sid);
+            existing.sections.push(s);
+          }
+        });
+        const stuIds = new Set((existing.students || []).map((s) => s._id || s.id));
+        (k.students || []).forEach((s) => {
+          const stid = s._id || s.id;
+          if (stid && !stuIds.has(stid)) {
+            stuIds.add(stid);
+            existing.students.push(s);
+          }
+        });
+      });
+      const list = Array.from(classMap.values());
 
       setClasses(list);
 
@@ -382,60 +404,54 @@ export default function Gradebook() {
 
 
 
-      <div className="mb-5 flex flex-wrap items-end gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-5 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+        <div className="grid grid-cols-1 gap-3 lg:flex lg:flex-wrap lg:items-end lg:gap-4">
+          <div className={`grid gap-3 ${availableSections.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} lg:flex lg:items-end lg:gap-4`}>
+            <div className="min-w-0 lg:min-w-[220px]">
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Class</label>
+              <select
+                value={selectedClassId}
+                onChange={(e) => { setSelectedClassId(e.target.value); setSelectedSectionId('all'); setCurrentPage(1); }}
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-700 outline-none focus:border-slate-400 focus:bg-white"
+              >
+                <option value="">Select class</option>
+                {classes.map((k) => <option key={k.selectionKey || k._id} value={k.selectionKey || k._id}>{k.name} {k.stream ? `(${k.stream})` : ''} · {k.subject}</option>)}
+              </select>
+            </div>
 
-        <div>
+            {availableSections.length > 0 && (
+              <div className="min-w-0 lg:min-w-[150px]">
+                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Section</label>
+                <select
+                  value={selectedSectionId}
+                  onChange={(e) => { setSelectedSectionId(e.target.value); setCurrentPage(1); }}
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-700 outline-none focus:border-slate-400 focus:bg-white"
+                >
+                  <option value="all">All Sections</option>
+                  {availableSections.map((sec) => (
+                    <option key={sec._id || sec.id} value={sec._id || sec.id}>{sec.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
 
-          <label className="text-xs font-semibold uppercase text-slate-400">Class</label>
-
-          <select value={selectedClassId} onChange={(e) => { setSelectedClassId(e.target.value); setSelectedSectionId('all'); setCurrentPage(1); }} className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none">
-
-            <option value="">Select class</option>
-
-            {classes.map((k) => <option key={k.selectionKey || k._id} value={k.selectionKey || k._id}>{k.name} {k.stream ? `(${k.stream})` : ''} · {k.subject}</option>)}
-
-          </select>
-
-        </div>
-
-        {availableSections.length > 0 && (
-          <div>
-            <label className="text-xs font-semibold uppercase text-slate-400">Section</label>
-            <select
-              value={selectedSectionId}
-              onChange={(e) => { setSelectedSectionId(e.target.value); setCurrentPage(1); }}
-              className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none"
-            >
-              <option value="all">All Sections</option>
-              {availableSections.map((sec) => (
-                <option key={sec._id || sec.id} value={sec._id || sec.id}>{sec.name}</option>
+          <div className="min-w-0 flex-1">
+            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Weights</label>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {components.map((c) => (
+                <span key={c.field} className="inline-flex items-center rounded-md border border-slate-200/80 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-600">
+                  {c.label} <span className="ml-1 font-bold text-slate-800">{c.weight}%</span>
+                </span>
               ))}
-            </select>
-          </div>
-        )}
-
-        <div>
-
-          <label className="text-xs font-semibold uppercase text-slate-400">Weights</label>
-
-          <div className="mt-1 rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-600">
-
-            {components.map((c, i) => (
-              <span key={c.field}>{i > 0 ? ' · ' : ''}{c.label} {c.weight}%</span>
-            ))}
-
+            </div>
           </div>
 
+          <div className="flex items-center justify-between border-t border-slate-100 pt-2.5 lg:ml-auto lg:block lg:border-t-0 lg:pt-0 lg:text-right">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Total / Graded</div>
+            <div className="text-base font-black tabular-nums text-slate-900 sm:text-lg">{rows.length} / {graded.length}</div>
+          </div>
         </div>
-
-        <div className="ml-auto text-right">
-
-          <div className="text-xs font-semibold uppercase text-slate-400">Total / Graded</div>
-
-          <div className="text-lg font-black text-slate-900">{rows.length} / {graded.length}</div>
-
-        </div>
-
       </div>
 
 

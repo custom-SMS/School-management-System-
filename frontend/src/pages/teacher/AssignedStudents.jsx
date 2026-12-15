@@ -19,15 +19,25 @@ export default function AssignedStudents() {
     axios
       .get('/assignments/me')
       .then((r) => {
-        const list = Array.from(
-          new Map(
-            (r.data || [])
-              .map((a) => a.class)
-              .filter(Boolean)
-              .map((k) => [k._id, k]),
-          ).values(),
-        );
-        setClasses(list);
+        const classMap = new Map();
+        (r.data || []).forEach((a) => {
+          const k = a.class;
+          if (!k) return;
+          if (!classMap.has(k._id)) {
+            classMap.set(k._id, { ...k, students: [...(k.students || [])] });
+            return;
+          }
+          const existing = classMap.get(k._id);
+          const seenIds = new Set((existing.students || []).map((s) => s._id || s.id));
+          (k.students || []).forEach((s) => {
+            const sid = s._id || s.id;
+            if (sid && !seenIds.has(sid)) {
+              seenIds.add(sid);
+              existing.students.push(s);
+            }
+          });
+        });
+        setClasses(Array.from(classMap.values()));
       })
       .catch(() => setError(true))
       .finally(() => setLoading(false));
@@ -177,12 +187,12 @@ export default function AssignedStudents() {
                   </tr>
                 ))
               ) : error ? (
-                <tr><td colSpan="5" className="py-10 text-center">
+                <tr><td colSpan="6" className="py-10 text-center">
                   <p className="font-semibold text-rose-600">Could not load student data.</p>
                   <p className="mt-1 text-sm text-slate-400">The server may be unavailable. Please refresh and try again.</p>
                 </td></tr>
               ) : filtered.length === 0 ? (
-                <tr><td colSpan="5" className="py-10 text-center text-slate-400">No students match the current filters.</td></tr>
+                <tr><td colSpan="6" className="py-10 text-center text-slate-400">No students match the current filters.</td></tr>
               ) : (
                 paginatedStudents.map((s) => (
                   <tr key={s.id} className="text-slate-700">
@@ -217,7 +227,7 @@ export default function AssignedStudents() {
             </tbody>
           </table>
         </div>
-        {filtered.length > 0 ? (
+        {!loading && !error && filtered.length > 0 ? (
           <div className="mt-4 flex flex-col gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
               <span>
@@ -260,7 +270,7 @@ export default function AssignedStudents() {
             </div>
           </div>
         ) : (
-          <p className="mt-4 text-xs text-slate-400">Showing 0 of {students.length} students</p>
+          !loading && !error && <p className="mt-4 text-xs text-slate-400">Showing 0 of {students.length} students</p>
         )}
       </div>
     </TeacherLayout>

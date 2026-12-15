@@ -34,6 +34,8 @@ export default function TeacherAttendance() {
   const [classesError, setClassesError] = useState(false);
   const [sessionInfo, setSessionInfo] = useState(null); // { exists, ageDays, isAutoLocked }
   const [loadingSession, setLoadingSession] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
   // Keep a ref to latest students so fetch callback can use it
   const studentsRef = useRef([]);
@@ -201,63 +203,76 @@ export default function TeacherAttendance() {
   return (
     <TeacherLayout searchPlaceholder="Search students...">
       {/* Controls */}
-      <div className="mb-6 flex flex-wrap items-end gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div>
-          <label className="text-xs font-semibold uppercase text-slate-400">Section</label>
-          <select
-            value={selectedClassId}
-            onChange={(e) => setSelectedClassId(e.target.value)}
-            className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none"
-          >
-            <option value="">Select class</option>
-            {classes.map((k) => (
-              <option key={k._id} value={k._id}>
-                {k.name} {k.stream ? `(${k.stream})` : ''}{k.subject ? ` - ${k.subject}` : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="text-xs font-semibold uppercase text-slate-400">Subject</label>
-          <div className="mt-1 rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
-            {selectedClass?.subject || '—'}
-          </div>
-        </div>
-        <div>
-          <label className="text-xs font-semibold uppercase text-slate-400">Date</label>
-          <input
-            type="date"
-            value={date}
-            max={todayString()}
-            onChange={(e) => setDate(e.target.value)}
-            className="mt-1 block rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 outline-none"
-          />
-        </div>
-        <div className="ml-auto flex flex-wrap items-center gap-3">
-          <Link
-            to={selectedClassId ? `/teacher/attendance-records?classId=${selectedClassId}` : '/teacher/attendance-records'}
-            className={`flex items-center gap-2 rounded-xl border px-5 py-2.5 text-sm font-bold transition ${
-              selectedClassId
-                ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                : 'pointer-events-none border-slate-200 bg-slate-100 text-slate-400'
-            }`}
-          >
-            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm2 0v14h12V9h-4V5H6zm2 7h8v2H8v-2zm0-4h5v2H8V8zm0 8h8v2H8v-2z" />
-            </svg>
-            View Records
-          </Link>
-          {!isLocked && (
-            <button
-              onClick={() => setAll('Present')}
-              className="flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-slate-800"
+      <div className="mb-5 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+        <div className="grid grid-cols-1 gap-3 lg:flex lg:flex-wrap lg:items-end lg:gap-4">
+          <div className="lg:min-w-[240px]">
+            <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Class / Section
+            </label>
+            <select
+              value={selectedClassId}
+              onChange={(e) => { setSelectedClassId(e.target.value); setCurrentPage(1); }}
+              className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-700 outline-none focus:border-slate-400 focus:bg-white"
             >
-              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" />
+              <option value="">Select class</option>
+              {classes.map((k) => (
+                <option key={k._id} value={k._id}>
+                  {k.name} {k.stream ? `(${k.stream})` : ''}{k.subject ? ` - ${k.subject}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 lg:flex lg:items-end lg:gap-4">
+            <div className="min-w-0">
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Subject
+              </label>
+              <div className="mt-1 flex h-10 items-center truncate rounded-lg border border-slate-200/70 bg-slate-50 px-3 text-sm font-semibold text-slate-700">
+                {selectedClass?.subject || '—'}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Date
+              </label>
+              <input
+                type="date"
+                value={date}
+                max={todayString()}
+                onChange={(e) => setDate(e.target.value)}
+                className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-700 outline-none focus:border-slate-400 focus:bg-white"
+              />
+            </div>
+          </div>
+
+          <div className={`grid gap-2.5 pt-1 lg:ml-auto lg:flex lg:items-center lg:pt-0 ${isLocked ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            <Link
+              to={selectedClassId ? `/teacher/attendance-records?classId=${selectedClassId}` : '/teacher/attendance-records'}
+              className={`flex h-10 items-center justify-center gap-2 rounded-lg border px-4 text-xs sm:text-sm font-bold transition ${
+                selectedClassId
+                  ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  : 'pointer-events-none border-slate-200 bg-slate-100 text-slate-400'
+              }`}
+            >
+              <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm2 0v14h12V9h-4V5H6zm2 7h8v2H8v-2zm0-4h5v2H8V8zm0 8h8v2H8v-2z" />
               </svg>
-              Mark All Present
-            </button>
-          )}
+              <span>View Records</span>
+            </Link>
+            {!isLocked && (
+              <button
+                type="button"
+                onClick={() => setAll('Present')}
+                className="flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-xs sm:text-sm font-bold text-white transition hover:bg-slate-800"
+              >
+                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z" />
+                </svg>
+                <span>Mark All Present</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -301,23 +316,32 @@ export default function TeacherAttendance() {
         </div>
       )}
 
-      {/* Summary cards */}
-      <div className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-400">Total Students</div>
-          <div className="mt-1 text-3xl font-black text-slate-900">{students.length}</div>
+      {/* Compact summary bar */}
+      <div className="mb-5 grid grid-cols-4 divide-x divide-slate-100 rounded-xl border border-slate-200 bg-white shadow-xs">
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Total</div>
+          <div className="mt-0.5 text-xl font-bold tabular-nums text-slate-900 sm:text-2xl">{students.length}</div>
         </div>
-        <div className="rounded-2xl border-l-4 border-emerald-500 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-400">Present</div>
-          <div className="mt-1 text-3xl font-black text-emerald-600">{counts.Present}</div>
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <span>Present</span>
+          </div>
+          <div className="mt-0.5 text-xl font-bold tabular-nums text-emerald-600 sm:text-2xl">{counts.Present}</div>
         </div>
-        <div className="rounded-2xl border-l-4 border-rose-500 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-400">Absent</div>
-          <div className="mt-1 text-3xl font-black text-rose-600">{counts.Absent}</div>
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+            <span>Absent</span>
+          </div>
+          <div className="mt-0.5 text-xl font-bold tabular-nums text-rose-600 sm:text-2xl">{counts.Absent}</div>
         </div>
-        <div className="rounded-2xl border-l-4 border-amber-500 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-400">Late</div>
-          <div className="mt-1 text-3xl font-black text-amber-600">{counts.Late}</div>
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            <span>Late</span>
+          </div>
+          <div className="mt-0.5 text-xl font-bold tabular-nums text-amber-600 sm:text-2xl">{counts.Late}</div>
         </div>
       </div>
 
@@ -350,39 +374,99 @@ export default function TeacherAttendance() {
             <div className="col-span-full py-12 text-center text-slate-400">
               No students in this class.
             </div>
-          ) : (
-            students.map((s) => (
-              <div
-                key={s._id}
-                className={`flex items-center justify-between gap-3 rounded-xl border p-3 transition ${
-                  isLocked ? 'border-slate-100 bg-slate-50/50' : 'border-slate-200 bg-white'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-500">
-                    {(s.user?.name || 'NA').split(' ').map((x) => x[0]).slice(0, 2).join('')}
-                  </span>
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">{s.user?.name || 'Student'}</div>
-                    <div className="text-xs text-slate-400">ID: {s.studentId}</div>
+          ) : (() => {
+            const totalPages = Math.max(1, Math.ceil(students.length / pageSize));
+            const safePage = Math.min(currentPage, totalPages);
+            const startIndex = (safePage - 1) * pageSize;
+            const paginatedStudents = students.slice(startIndex, startIndex + pageSize);
+            return (
+              <>
+                {paginatedStudents.map((s) => (
+                  <div
+                    key={s._id}
+                    className={`flex items-center justify-between gap-3 rounded-xl border p-3 transition ${
+                      isLocked ? 'border-slate-100 bg-slate-50/50' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-500">
+                        {(s.user?.name || 'NA').split(' ').map((x) => x[0]).slice(0, 2).join('')}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-bold text-slate-900">{s.user?.name || 'Student'}</div>
+                        <div className="text-xs text-slate-400">ID: {s.studentId}</div>
+                      </div>
+                    </div>
+                    <div className={`flex shrink-0 overflow-hidden rounded-lg border text-xs font-bold uppercase ${isLocked ? 'border-slate-100 pointer-events-none opacity-60' : 'border-slate-200'}`}>
+                      {STATUSES.map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          aria-label={st}
+                          title={st}
+                          disabled={isLocked}
+                          onClick={() => setAttendance((a) => ({ ...a, [s._id]: st }))}
+                          className={`px-3 py-2 text-center transition ${toneFor(st, attendance[s._id] === st)}`}
+                        >
+                          <span className="sm:hidden">{st[0]}</span>
+                          <span className="hidden sm:inline">{st}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-                <div className={`flex overflow-hidden rounded-lg border text-xs font-bold uppercase ${isLocked ? 'border-slate-100 pointer-events-none opacity-60' : 'border-slate-200'}`}>
-                  {STATUSES.map((st) => (
-                    <button
-                      key={st}
-                      disabled={isLocked}
-                      onClick={() => setAttendance((a) => ({ ...a, [s._id]: st }))}
-                      className={`px-3 py-2 transition ${toneFor(st, attendance[s._id] === st)}`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))
-          )}
+                ))}
+              </>
+            );
+          })()}
         </div>
+
+        {students.length > 0 && (() => {
+          const totalPages = Math.max(1, Math.ceil(students.length / pageSize));
+          const safePage = Math.min(currentPage, totalPages);
+          const startIndex = (safePage - 1) * pageSize;
+          return (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500">
+              <div className="flex items-center gap-2">
+                <span>
+                  Showing <strong className="text-slate-700">{startIndex + 1}</strong>–
+                  <strong className="text-slate-700">{Math.min(startIndex + pageSize, students.length)}</strong> of{' '}
+                  <strong className="text-slate-700">{students.length}</strong> students
+                </span>
+                <select
+                  aria-label="Students per page"
+                  value={pageSize}
+                  onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value={15}>15 / page</option>
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="px-2 font-semibold text-slate-700">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="mt-6 flex items-center justify-between">
           <span className="text-xs text-slate-400">

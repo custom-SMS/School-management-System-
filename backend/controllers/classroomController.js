@@ -261,24 +261,49 @@ const getClassroomOptions = async (req, res) => {
     }
 
     let where = { ...(req.branchFilter || {}) };
-
-    if (req.user.role !== 'Admin' && req.user.role !== 'SuperAdmin') {
-      const teacher = await getTeacherProfile(req.user._id);
-      if (!teacher) {
-        return res.status(404).json({ message: 'Teacher profile not found' });
-      }
-
-      where = {
-        ...where,
-        teacherId: teacher.id
-      };
-    }
-
     const targetYear = await getSelectedYear(req);
     const targetYearId = targetYear?.id;
     // Filter by the selected academic year (from dropdown or active year)
     if (targetYearId) {
       where.academicYearId = targetYearId;
+    }
+
+    let teacherProfile = null;
+    const assignedSectionIdsByClass = new Map();
+    const classWideAssignmentClassIds = new Set();
+
+    if (req.user.role !== 'Admin' && req.user.role !== 'SuperAdmin') {
+      teacherProfile = await getTeacherProfile(req.user._id);
+      if (!teacherProfile) {
+        return res.status(404).json({ message: 'Teacher profile not found' });
+      }
+
+      const teacherAssignments = await prisma.teacherAssignment.findMany({
+        where: {
+          teacherId: teacherProfile.id,
+          ...(targetYearId ? { academicYearId: targetYearId } : {})
+        },
+        select: { classId: true, sectionId: true }
+      });
+
+      teacherAssignments.forEach((a) => {
+        if (!a.classId) return;
+        if (a.sectionId) {
+          if (!assignedSectionIdsByClass.has(a.classId)) assignedSectionIdsByClass.set(a.classId, new Set());
+          assignedSectionIdsByClass.get(a.classId).add(a.sectionId);
+        } else {
+          classWideAssignmentClassIds.add(a.classId);
+        }
+      });
+
+      where = {
+        ...where,
+        OR: [
+          { teacherId: teacherProfile.id },
+          { sections: { some: { homeroomTeacherId: teacherProfile.id } } },
+          { assignments: { some: { teacherId: teacherProfile.id, ...(targetYearId ? { academicYearId: targetYearId } : {}) } } }
+        ]
+      };
     }
 
     const classes = await prisma.class.findMany({
@@ -316,9 +341,17 @@ const getClassroomOptions = async (req, res) => {
     });
 
     const responseClasses = classes.map(c => {
+      const isClassWideTeacher = !teacherProfile || c.teacherId === teacherProfile.id || classWideAssignmentClassIds.has(c.id);
+      const allowedSecIds = assignedSectionIdsByClass.get(c.id);
+      const scopedSections = isClassWideTeacher
+        ? (c.sections || [])
+        : (c.sections || []).filter((s) =>
+            s.homeroomTeacherId === teacherProfile.id || (allowedSecIds && allowedSecIds.has(s.id))
+          );
+
       // Map student to section metadata
       const studentToSection = new Map();
-      (c.sections || []).forEach(section => {
+      scopedSections.forEach(section => {
         (section.enrollments || []).forEach(e => {
           if (e.student) {
             studentToSection.set(e.student.id, {
@@ -329,11 +362,11 @@ const getClassroomOptions = async (req, res) => {
         });
       });
 
-      // Prefer students from section enrollments; fall back to direct M2M
-      const enrolledStudents = (c.sections || [])
+      // Prefer students from section enrollments; fall back to direct M2M only for class-wide access
+      const enrolledStudents = scopedSections
         .flatMap(section => (section.enrollments || []).map(e => e.student).filter(Boolean));
 
-      const source = enrolledStudents.length > 0 ? enrolledStudents : (c.students || []);
+      const source = enrolledStudents.length > 0 ? enrolledStudents : (isClassWideTeacher ? (c.students || []) : []);
 
       // De-duplicate by id
       const seen = new Set();
@@ -350,7 +383,7 @@ const getClassroomOptions = async (req, res) => {
           };
         });
 
-      const formattedSections = (c.sections || []).map(s => ({
+      const formattedSections = scopedSections.map(s => ({
         _id: s.id,
         id: s.id,
         name: s.name
@@ -613,6 +646,61 @@ const getAttendanceRegister = async (req, res) => {
       return res.status(authorization.status).json({ message: authorization.message });
     }
 
+    // Scope students to teacher's assigned sections when the teacher is section-assigned
+    let registerStudents = targetClass.students || [];
+    const requestedSectionId = req.query.sectionId || null;
+    if (requestedSectionId) {
+      const enrollments = await prisma.enrollment.findMany({
+        where: {
+          sectionId: requestedSectionId,
+          section: { classId },
+          status: { in: ['Enrolled', 'Promoted', 'Repeated'] }
+        },
+        include: {
+          student: { include: { user: { select: { name: true } } } }
+        },
+        orderBy: { student: { studentId: 'asc' } }
+      });
+      registerStudents = enrollments.map((e) => e.student).filter(Boolean);
+    } else if (req.user?.role === 'Teacher') {
+      const teacher = await getTeacherProfile(req.user._id);
+      if (teacher && targetClass.teacherId !== teacher.id) {
+        const [hrSections, teacherAssignments] = await Promise.all([
+          prisma.section.findMany({
+            where: { classId, homeroomTeacherId: teacher.id },
+            select: { id: true }
+          }),
+          prisma.teacherAssignment.findMany({
+            where: { teacherId: teacher.id, classId },
+            select: { sectionId: true }
+          })
+        ]);
+        const hasClassWide = teacherAssignments.some((a) => !a.sectionId);
+        if (!hasClassWide) {
+          const allowedSectionIds = [...new Set([
+            ...hrSections.map((s) => s.id),
+            ...teacherAssignments.map((a) => a.sectionId).filter(Boolean)
+          ])];
+          if (allowedSectionIds.length > 0) {
+            const enrollments = await prisma.enrollment.findMany({
+              where: {
+                sectionId: { in: allowedSectionIds },
+                status: { in: ['Enrolled', 'Promoted', 'Repeated'] }
+              },
+              include: {
+                student: { include: { user: { select: { name: true } } } }
+              },
+              orderBy: { student: { studentId: 'asc' } }
+            });
+            const seen = new Set();
+            registerStudents = enrollments
+              .map((e) => e.student)
+              .filter((s) => s && !seen.has(s.id) && seen.add(s.id));
+          }
+        }
+      }
+    }
+
     const dates = [];
     for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
       dates.push(new Date(cursor));
@@ -649,7 +737,7 @@ const getAttendanceRegister = async (req, res) => {
       };
     });
 
-    const students = (targetClass.students || []).map((student) => {
+    const students = registerStudents.map((student) => {
       const marksByDate = {};
       let present = 0;
       let absent = 0;

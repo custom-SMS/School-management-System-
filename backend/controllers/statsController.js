@@ -503,6 +503,7 @@ const getTeacherPortalStats = async (req, res) => {
         select: {
           id: true,
           classId: true,
+          sectionId: true,
           subjectId: true,
           assignmentType: true,
           class: {
@@ -632,20 +633,29 @@ const getTeacherPortalStats = async (req, res) => {
       }
     });
 
+    const assignedSectionIdsByClass = new Map();
+    const hasClassWideAssignment = new Set();
+
     assignmentDocs.forEach((assignment) => {
       if (!assignment.class?.id) return;
       const cid = assignment.class.id;
+      if (assignment.sectionId) {
+        if (!assignedSectionIdsByClass.has(cid)) assignedSectionIdsByClass.set(cid, new Set());
+        assignedSectionIdsByClass.get(cid).add(assignment.sectionId);
+      } else {
+        hasClassWideAssignment.add(cid);
+      }
       if (assignment.assignmentType === 'HomeRoomTeacher') {
         if (!classMap.has(cid)) {
           classMap.set(cid, assignment.class);
         }
         return;
       }
-      if (assignment.subjectId) {
+      if (assignment.subjectId && !assignment.sectionId) {
         const key = `${cid}_${assignment.subjectId}`;
         const currentCS = csTeacherMap.get(key);
         if (currentCS !== undefined && currentCS !== teacher.id) {
-          return; // Skip stale assignment if subject teacher was changed/cleared in ClassSubject
+          return; // Skip stale class-wide assignment if subject teacher was changed/cleared in ClassSubject
         }
       }
       if (!classMap.has(cid)) {
@@ -667,9 +677,14 @@ const getTeacherPortalStats = async (req, res) => {
     // Optimize class summaries by reducing queries per class
     const classSummaries = await Promise.all(classes.map(async (klass) => {
       try {
-        // Get student count from enrollments (lighter than fetching full student objects)
+        // Get student count from enrollments (scoped to assigned sections when section-scoped)
+        const assignedSecIds = assignedSectionIdsByClass.get(klass.id);
+        const sectionsToCount = (!hasClassWideAssignment.has(klass.id) && assignedSecIds && assignedSecIds.size > 0)
+          ? (klass.sections || []).filter((section) => assignedSecIds.has(section.id))
+          : (klass.sections || []);
+
         const studentIds = new Set();
-        (klass.sections || []).forEach(section => {
+        sectionsToCount.forEach(section => {
           (section.enrollments || []).forEach(enrollment => {
             studentIds.add(enrollment.studentId);
           });

@@ -328,6 +328,8 @@ export default function HomeroomGradeReview() {
   const [edits, setEdits] = useState({});
   const [savingStudentId, setSavingStudentId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
   // Sync edits whenever fresh data arrives (e.g. after save/refetch)
   const [lastDataKey, setLastDataKey] = useState('');
@@ -577,25 +579,72 @@ export default function HomeroomGradeReview() {
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center text-slate-400">
           No students found in this homeroom class.
         </div>
-      ) : (
-        <div className="space-y-2">
-          {studentOrder.map((sid) => (
-            <StudentCard
-              key={sid}
-              studentId={sid}
-              studentMap={studentMap}
-              edit={edits[sid]}
-              onEditChange={setStudentEdit}
-              onApproveAndSave={handleApproveAndSave}
-              onPrintReportCard={handlePrintReportCard}
-              classList={classList}
-              isSaving={savingStudentId === sid}
-              gradingComponents={gradingComponents}
-              pctToRaw={pctToRaw}
-            />
-          ))}
-        </div>
-      )}
+      ) : (() => {
+        const totalPages = Math.max(1, Math.ceil(studentOrder.length / pageSize));
+        const safePage = Math.min(currentPage, totalPages);
+        const startIndex = (safePage - 1) * pageSize;
+        const paginatedStudentOrder = studentOrder.slice(startIndex, startIndex + pageSize);
+        return (
+          <div className="space-y-2">
+            {paginatedStudentOrder.map((sid) => (
+              <StudentCard
+                key={sid}
+                studentId={sid}
+                studentMap={studentMap}
+                edit={edits[sid]}
+                onEditChange={setStudentEdit}
+                onApproveAndSave={handleApproveAndSave}
+                onPrintReportCard={handlePrintReportCard}
+                classList={classList}
+                isSaving={savingStudentId === sid}
+                gradingComponents={gradingComponents}
+                pctToRaw={pctToRaw}
+              />
+            ))}
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
+              <div className="flex items-center gap-2">
+                <span>
+                  Showing <strong className="text-slate-700">{startIndex + 1}</strong>–
+                  <strong className="text-slate-700">{Math.min(startIndex + pageSize, studentOrder.length)}</strong> of{' '}
+                  <strong className="text-slate-700">{studentOrder.length}</strong> students
+                </span>
+                <select
+                  aria-label="Students per page"
+                  value={pageSize}
+                  onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value={15}>15 / page</option>
+                  <option value={25}>25 / page</option>
+                  <option value={50}>50 / page</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="px-2 font-semibold text-slate-700">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </TeacherLayout>
   );
 }

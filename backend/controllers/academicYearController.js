@@ -162,17 +162,19 @@ const cloneAcademicYearStructure = async (req, res) => {
           result.classes += 1;
         }
 
+        const sectionIdMap = new Map();
         for (const sourceSection of sourceClass.sections) {
-          const existing = await tx.section.findFirst({
+          let targetSection = await tx.section.findFirst({
             where: { classId: targetClass.id, name: sourceSection.name, academicYearId: targetYearId },
           });
-          if (!existing) {
-            await tx.section.create({ data: {
+          if (!targetSection) {
+            targetSection = await tx.section.create({ data: {
               name: sourceSection.name, classId: targetClass.id, academicYearId: targetYearId,
               capacity: sourceSection.capacity, homeroomTeacherId: sourceSection.homeroomTeacherId,
             }});
             result.sections += 1;
           }
+          sectionIdMap.set(sourceSection.id, targetSection.id);
         }
 
         for (const sourceSubject of sourceClass.classSubjects) {
@@ -188,16 +190,22 @@ const cloneAcademicYearStructure = async (req, res) => {
         console.log(`Processing ${sourceClass.assignments.length} assignments for class ${sourceClass.name}...`);
         for (const sourceAssignment of sourceClass.assignments) {
           try {
+            const clonedSectionId = sourceAssignment.sectionId
+              ? (sectionIdMap.get(sourceAssignment.sectionId) || null)
+              : null;
             const existing = await tx.teacherAssignment.findFirst({
               where: {
                 teacherId: sourceAssignment.teacherId, classId: targetClass.id,
+                sectionId: clonedSectionId,
                 subjectId: sourceAssignment.subjectId, assignmentType: sourceAssignment.assignmentType,
                 academicYearId: targetYearId,
               },
             });
             if (!existing) {
               await tx.teacherAssignment.create({ data: {
-                teacherId: sourceAssignment.teacherId, classId: targetClass.id, subjectId: sourceAssignment.subjectId,
+                teacherId: sourceAssignment.teacherId, classId: targetClass.id,
+                sectionId: clonedSectionId,
+                subjectId: sourceAssignment.subjectId,
                 assignmentType: sourceAssignment.assignmentType, notes: sourceAssignment.notes,
                 assignedById: req.user._id, academicYearId: targetYearId,
               }});
