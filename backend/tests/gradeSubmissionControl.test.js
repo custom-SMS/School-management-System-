@@ -252,4 +252,34 @@ describe('Grade Submission Control & Recall API', () => {
       },
     });
   });
+
+  it('allows SuperAdmin to mass recall all subjects in a class when subject is omitted', async () => {
+    const cookie = createAuthCookie({
+      _id: 'user-superadmin',
+      role: 'SuperAdmin',
+    });
+    prisma.grade.findMany.mockResolvedValueOnce([
+      { id: 'grade-1', submissionStatus: 'SubmittedToHomeroom' },
+      { id: 'grade-2', submissionStatus: 'ApprovedByHomeroom' },
+    ]);
+    prisma.grade.updateMany.mockResolvedValueOnce({ count: 2 });
+
+    const res = await request(app)
+      .post('/api/classroom/grades/recall')
+      .set('Cookie', [cookie])
+      .send({ classId: VALID_CLASS_ID });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.recalledCount).toBe(2);
+    expect(prisma.grade.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['grade-1', 'grade-2'] } },
+      data: {
+        submissionStatus: 'Draft',
+        submittedAt: null,
+        submittedToId: null,
+        approvedAt: null,
+        approvedById: null,
+      },
+    });
+  });
 });

@@ -1271,8 +1271,9 @@ const saveGrades = async (req, res) => {
 const recallGrades = async (req, res) => {
   try {
     const { classId, subject, semesterId, studentIds, reason } = req.body || {};
-    if (!classId || !subject) {
-      return res.status(400).json({ message: 'classId and subject are required.' });
+    const isAdminOrSuper = req.user?.role === 'Admin' || req.user?.role === 'SuperAdmin';
+    if (!classId || (!isAdminOrSuper && !subject)) {
+      return res.status(400).json({ message: isAdminOrSuper ? 'classId is required.' : 'classId and subject are required.' });
     }
 
     const klass = await prisma.class.findUnique({
@@ -1286,7 +1287,6 @@ const recallGrades = async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
     }
 
-    const isAdminOrSuper = req.user?.role === 'Admin' || req.user?.role === 'SuperAdmin';
     if (!isAdminOrSuper) {
       const authorization = await ensureTeacherAuthorization(req, classId, Array.isArray(studentIds) ? studentIds : []);
       if (!authorization.ok) {
@@ -1317,9 +1317,10 @@ const recallGrades = async (req, res) => {
       resolvedSemesterId = activeSem?.id || null;
     }
 
+    const normalizedSubject = subject && subject !== 'ALL' ? subject : null;
     const baseWhere = {
       classId,
-      subject,
+      ...(normalizedSubject ? { subject: normalizedSubject } : {}),
       ...(targetYearId ? { academicYearId: targetYearId } : {}),
       ...(resolvedSemesterId ? { semesterId: resolvedSemesterId } : {}),
       ...(Array.isArray(studentIds) && studentIds.length > 0 ? { studentId: { in: studentIds } } : {}),
@@ -1364,7 +1365,7 @@ const recallGrades = async (req, res) => {
         req.user._id,
         'Recall Grades',
         recallIds.join(','),
-        `Recalled ${recallIds.length} ${subject} grade(s) in ${klass.name} back to Draft${reason ? `: ${reason}` : ''}`
+        `Recalled ${recallIds.length} ${normalizedSubject || 'All Subjects'} grade(s) in ${klass.name} back to Draft${reason ? `: ${reason}` : ''}`
       );
     } catch (auditErr) {
       console.error('Failed to log grade recall:', auditErr.message);
