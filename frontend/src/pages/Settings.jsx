@@ -15,6 +15,8 @@ export default function Settings() {
   const [sessions, setSessions] = useState([]);
   const [unlockingId, setUnlockingId] = useState('');
   const [passMark, setPassMark] = useState(50);
+  const [gradeSubmissionOpen, setGradeSubmissionOpen] = useState(false);
+  const [togglingSubmission, setTogglingSubmission] = useState(false);
   const [gradingDirty, setGradingDirty] = useState(false);
 
   // --- Image 2 Mock States (for premium interactive UI) ---
@@ -79,6 +81,10 @@ export default function Settings() {
         setBrandColor(s.branding.brandColor ?? brandColor);
         setHeaderTitle(s.branding.headerTitle ?? headerTitle);
         setLogo(s.branding.logo ?? '');
+      }
+      if (s.grading) {
+        setGradeSubmissionOpen(Boolean(s.grading.gradeSubmissionOpen));
+        if (s.grading.passMark !== undefined) setPassMark(s.grading.passMark);
       }
     } catch (err) {
       console.error(err);
@@ -167,6 +173,7 @@ export default function Settings() {
         },
         grading: {
           passMark: effectivePassMark,
+          gradeSubmissionOpen,
         },
       });
       // Invalidate the public settings query so the logo appears immediately
@@ -497,6 +504,58 @@ export default function Settings() {
               hidden={activeTab !== 'Grading'}
               className={activeTab === 'Grading' ? 'space-y-6' : 'hidden'}
             >
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2.5">
+                      <h3 className="text-base font-bold text-slate-900">Teacher Grade Submission Window</h3>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                          gradeSubmissionOpen
+                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20'
+                            : 'bg-rose-50 text-rose-700 ring-1 ring-rose-600/20'
+                        }`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${gradeSubmissionOpen ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                        {gradeSubmissionOpen ? 'Open' : 'Closed'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Controls whether teachers can publish grades to their homeroom teacher or recall published grades. Draft saving remains available at all times.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={togglingSubmission}
+                    onClick={async () => {
+                      const next = !gradeSubmissionOpen;
+                      setTogglingSubmission(true);
+                      try {
+                        await axios.put('/settings', { grading: { gradeSubmissionOpen: next } });
+                        setGradeSubmissionOpen(next);
+                        queryClient.invalidateQueries({ queryKey: ['settings', 'public'] });
+                        toast.success(next ? 'Grade submission opened for teachers.' : 'Grade submission closed for teachers.');
+                      } catch (err) {
+                        toast.error(err.response?.data?.message || 'Failed to update grade submission window.');
+                      } finally {
+                        setTogglingSubmission(false);
+                      }
+                    }}
+                    className={`rounded-xl px-4 py-2.5 text-xs font-bold transition disabled:opacity-50 ${
+                      gradeSubmissionOpen
+                        ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                    }`}
+                  >
+                    {togglingSubmission
+                      ? 'Updating…'
+                      : gradeSubmissionOpen
+                        ? 'Close Grade Submission'
+                        : 'Open Grade Submission'}
+                  </button>
+                </div>
+              </div>
+
               <GradingStructureCard
                 ref={gradingCardRef}
                 initialBranchId={selectedBranchId || ''}

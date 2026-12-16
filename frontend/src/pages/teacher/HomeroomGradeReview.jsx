@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from '../../api/axios';
 import TeacherLayout from '../../components/TeacherLayout';
 import { toast } from 'react-toastify';
+import { showConfirmDialog } from '../../utils/sweetAlert';
 import { useBranch } from '../../hooks/useBranch';
 import { printReportCard } from '../../utils/printReportCard';
 import {
@@ -401,6 +402,15 @@ export default function HomeroomGradeReview() {
       (edit.overallComment || '') !== (rc?.overallComment || '');
 
     if (!hasChanges) { toast.info('Nothing to save.'); return; }
+
+    if (hasGrades) {
+      const { isConfirmed } = await showConfirmDialog({
+        title: 'Approve & Finalize Grades?',
+        text: `Approve ${pendingGradeIds.length} submitted grade(s) for ${student?.user?.name || 'this student'}? Once approved, only an Admin or Super Admin can recall them.`,
+        confirmButtonText: 'Yes, Approve & Save',
+      });
+      if (!isConfirmed) return;
+    }
 
     setSavingStudentId(studentId);
     try {

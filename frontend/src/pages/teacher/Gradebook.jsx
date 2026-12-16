@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useContext } from 'react';
 import axios from '../../api/axios';
 import { toast } from 'react-toastify';
+import { showConfirmDialog } from '../../utils/sweetAlert';
 import { useAuth } from '../../hooks/useAuth';
 import TeacherLayout from '../../components/TeacherLayout';
 import { useBranch } from '../../hooks/useBranch';
@@ -29,6 +30,9 @@ export default function Gradebook() {
   const [saving, setSaving] = useState(false);
 
   const [publishing, setPublishing] = useState(false);
+  const [recalling, setRecalling] = useState(false);
+  const [gradeSubmissionOpen, setGradeSubmissionOpen] = useState(false);
+  const [submissionStatusLoaded, setSubmissionStatusLoaded] = useState(false);
 
   const [error, setError] = useState(false);
 
@@ -118,6 +122,20 @@ export default function Gradebook() {
       })
       .catch(() => {});
   }, [selectedClass?.branchId]);
+
+  useEffect(() => {
+    axios
+      .get('/settings/public')
+      .then((r) => {
+        setGradeSubmissionOpen(Boolean(r.data?.grading?.gradeSubmissionOpen));
+      })
+      .catch(() => {
+        setGradeSubmissionOpen(false);
+      })
+      .finally(() => {
+        setSubmissionStatusLoaded(true);
+      });
+  }, []);
 
 
 
@@ -311,7 +329,18 @@ export default function Gradebook() {
 
   const handlePublish = async () => {
     if (!selectedClass || !rows.length) return toast.error('Select a class with students first.');
+    if (!gradeSubmissionOpen && user?.role !== 'SuperAdmin') {
+      return toast.error('Grade submission is currently closed by the Super Admin.');
+    }
     if (hasMarkErrors) return toast.error('Some marks exceed the allowed maximum. Please fix the highlighted fields before publishing.');
+
+    const { isConfirmed } = await showConfirmDialog({
+      title: 'Publish Grades to Homeroom Teacher?',
+      text: `You are about to submit ${rows.length} student grade(s) for ${selectedClass.name} (${selectedClass.subject}). Submitted grades will be locked until recalled.`,
+      confirmButtonText: 'Yes, Publish Grades',
+    });
+    if (!isConfirmed) return;
+
     setPublishing(true);
 
     try {
@@ -347,6 +376,40 @@ export default function Gradebook() {
 
   };
 
+  const hasSubmittedRows = useMemo(
+    () => rows.some((r) => r.status === 'SubmittedToHomeroom'),
+    [rows],
+  );
+
+  const handleRecall = async () => {
+    if (!selectedClass || !hasSubmittedRows) return;
+    if (!gradeSubmissionOpen && user?.role !== 'SuperAdmin') {
+      return toast.error('Grade submission is currently closed by the Super Admin. Recall is unavailable.');
+    }
+
+    const { isConfirmed } = await showConfirmDialog({
+      title: 'Recall Submitted Grades to Draft?',
+      text: `This will reverse the grade publication for ${selectedClass.name} (${selectedClass.subject}) back to Draft so you can edit and republish them.`,
+      confirmButtonText: 'Yes, Recall to Draft',
+    });
+    if (!isConfirmed) return;
+
+    setRecalling(true);
+    try {
+      const res = await axios.post('/classroom/grades/recall', {
+        classId: selectedClass._id,
+        subject: selectedClass.subject,
+        semesterId: activeSemester?.id || undefined,
+      });
+      await fetchGradesForClass(selectedClass);
+      toast.success(res.data?.message || 'Grades recalled back to Draft for editing.');
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Failed to recall grades');
+    } finally {
+      setRecalling(false);
+    }
+  };
+
 
 
   // Analytics
@@ -380,7 +443,7 @@ export default function Gradebook() {
           )}
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
 
           <button onClick={handleSave} disabled={saving || !selectedClass} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-40">
 
@@ -390,17 +453,42 @@ export default function Gradebook() {
 
           </button>
 
-          <button onClick={handlePublish} disabled={publishing || !selectedClass} className="flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-slate-800 disabled:opacity-40">
+          {hasSubmittedRows && (gradeSubmissionOpen || user?.role === 'SuperAdmin') && (
+            <button
+              type="button"
+              onClick={handleRecall}
+              disabled={recalling || !selectedClass}
+              className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-40"
+            >
+              {recalling ? 'Recalling…' : 'Recall Submission to Edit'}
+            </button>
+          )}
+
+          <button
+            onClick={handlePublish}
+            disabled={publishing || !selectedClass || (!gradeSubmissionOpen && user?.role !== 'SuperAdmin')}
+            title={!gradeSubmissionOpen && user?.role !== 'SuperAdmin' ? 'Grade submission is currently closed by the Super Admin' : undefined}
+            className="flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-slate-800 disabled:opacity-40"
+          >
 
             <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10l3-3 1.4 1.4L12 16.8 7.6 11.4 9 10l3 3V3zM4 19h16v2H4z" transform="rotate(180 12 12)" /></svg>
 
-            {publishing ? 'Publishing…' : 'Publish to Homeroom'}
+            {publishing ? 'Publishing…' : 'Publish Grades to Homeroom Teacher'}
 
           </button>
 
         </div>
 
       </div>
+
+      {submissionStatusLoaded && !gradeSubmissionOpen && user?.role !== 'SuperAdmin' && (
+        <div className="mb-5 flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800 sm:text-sm">
+          <span>🔒</span>
+          <span>
+            Grade submission is currently <strong>closed</strong> by the Super Admin. You can still enter and save drafts, but publishing to the Homeroom Teacher is disabled until the submission window is opened.
+          </span>
+        </div>
+      )}
 
 
 
