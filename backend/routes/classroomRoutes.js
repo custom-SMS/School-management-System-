@@ -15,6 +15,7 @@ const {
   saveGrades,
 
   getGrades,
+  getClassGradeSummary,
 
   getStudentGrades,
 
@@ -50,6 +51,7 @@ const {
   updateClassSubjectTeacher,
   getSubmittedGradesForHomeroom,
   approveGrades,
+  recallGrades,
    unlockAttendance,
    setGradingStructure,
    getGradingStructure,
@@ -329,9 +331,11 @@ router.get('/grades/student/:studentId', verifyToken, checkRole(['Teacher', 'Adm
 
 // Homeroom teacher grade submission workflow
 router.get('/grades/submitted/:classId', verifyToken, checkRole(['Teacher']), injectBranchFilter, setCacheResource('classrooms'), globalCacheMiddleware, getSubmittedGradesForHomeroom);
+router.get('/grades/class-summary/:classId', verifyToken, checkRole(['Teacher', 'Admin', 'SuperAdmin']), injectBranchFilter, setCacheResource('classrooms'), globalCacheMiddleware, getClassGradeSummary);
 
 router.get('/grades/:classId/:subject', verifyToken, checkRole(['Teacher', 'Admin', 'SuperAdmin']), injectBranchFilter, setCacheResource('classrooms'), globalCacheMiddleware, getGrades);
 router.post('/grades/approve', verifyToken, checkRole(['Teacher']), invalidateResource('classrooms'), approveGrades);
+router.post('/grades/recall', verifyToken, checkRole(['Teacher', 'Admin', 'SuperAdmin']), injectBranchFilter, invalidateResource('classrooms'), recallGrades);
 
 
 

@@ -31,6 +31,7 @@ const DEFAULTS = {
   grading: {
     gpaEnabled: false,
     passMark: 50,
+    gradeSubmissionOpen: false,
   },
 };
 
@@ -68,10 +69,16 @@ const updateSettings = async (req, res) => {
       return res.status(400).json({ message: 'No valid settings categories provided.' });
     }
 
+    const existingRows = await prisma.systemSetting.findMany({
+      where: { key: { in: categoriesToUpdate } },
+    });
+    const existingMap = {};
+    existingRows.forEach((row) => { existingMap[row.key] = row.value; });
+
     await Promise.all(
       categoriesToUpdate.map((cat) => {
-        // Merge over defaults to keep the stored object complete and consistent.
-        const value = { ...DEFAULTS[cat], ...(incoming[cat] || {}) };
+        // Merge over defaults + existing stored values so partial category updates preserve sibling flags.
+        const value = { ...DEFAULTS[cat], ...(existingMap[cat] || {}), ...(incoming[cat] || {}) };
         return prisma.systemSetting.upsert({
           where: { key: cat },
           update: { value },

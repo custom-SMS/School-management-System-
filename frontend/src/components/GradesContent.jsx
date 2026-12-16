@@ -4,7 +4,7 @@
  * - SuperAdmin: view + edit (canEdit=true)
  * Pass canEdit as a prop from the wrapper page.
  */
-import { useEffect, useMemo, useState, useCallback, useContext } from 'react';
+import { Fragment, useEffect, useMemo, useState, useCallback } from 'react';
 import axios from '../api/axios';
 import { toast } from 'react-toastify';
 import { useBranch } from '../hooks/useBranch';
@@ -27,7 +27,7 @@ const clampMark = (value, max = 100) => {
 
 // ─── component ────────────────────────────────────────────────────────────────
 export default function GradesContent({ canEdit = false }) {
-  const { selectedBranchId, branches, switchBranch, canSwitchBranch } = useBranch();
+  const { selectedBranchId, branches, switchBranch, canSwitchBranch, activeSemester } = useBranch();
   const { selectedYear, isViewingHistory, activeYear } = useAcademicYear();
 
   // ── grading components (dynamic, from API) ──────────────────────────────
@@ -53,14 +53,16 @@ export default function GradesContent({ canEdit = false }) {
   const [classes, setClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
   const [selectedSectionId, setSelectedSectionId] = useState('all');
-  const [classRows, setClassRows] = useState([]);
   const [loadingClasses, setLoadingClasses] = useState(false);
-  const [loadingClassGrades, setLoadingClassGrades] = useState(false);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const [summarySemester, setSummarySemester] = useState(null);
+  const [summarySubjects, setSummarySubjects] = useState([]);
+  const [summaryGrades, setSummaryGrades] = useState([]);
+  const [summaryStudents, setSummaryStudents] = useState([]);
   const [classSearch, setClassSearch] = useState('');
-  const [editingRowId, setEditingRowId] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
   const { branding, formatDateTime } = useSettings();
-  const [editRowMarks, setEditRowMarks] = useState({});
-  const [savingRow, setSavingRow] = useState(false);
 
   const selectedClass = useMemo(
     () => classes.find((c) => c._id === selectedClassId) || null,
@@ -186,10 +188,14 @@ export default function GradesContent({ canEdit = false }) {
     );
   };
 
+  const userId = user?.id || user?._id || null;
+
   useEffect(() => {
+    if (!userId) return;
+    let active = true;
     setLoadingClasses(true);
     const isAdminOrSuper = user?.role === 'SuperAdmin' || ['SchoolAdmin', 'BranchAdmin', 'LevelAdmin'].includes(user?.scopeType);
-    const endpoint = isAdminOrSuper ? '/classroom/options' : '/assignments/me';
+    const endpoint = isAdminOrSuper ? '/classroom/options?lean=true' : '/assignments/me';
 
     // Pass branch filter as a header so the backend scopes the query correctly.
     // This is more reliable than client-side filtering by c.branchId, which
@@ -198,6 +204,7 @@ export default function GradesContent({ canEdit = false }) {
 
     axios.get(endpoint, { headers })
       .then((r) => {
+        if (!active) return;
         let available = [];
         if (isAdminOrSuper) {
           available = r.data?.classes || [];
@@ -209,34 +216,62 @@ export default function GradesContent({ canEdit = false }) {
           );
         }
         setClasses(available);
-        if (available.length > 0) setSelectedClassId(available[0]._id);
-        else setSelectedClassId('');
+        setSelectedClassId((prev) =>
+          prev && available.some((c) => c._id === prev) ? prev : (available[0]?._id || ''),
+        );
       })
-      .catch(() => toast.error('Failed to load classes.'))
-      .finally(() => setLoadingClasses(false));
-  }, [selectedBranchId, user, selectedYear]);
+      .catch(() => { if (active) toast.error('Failed to load classes.'); })
+      .finally(() => { if (active) setLoadingClasses(false); });
+    return () => { active = false; };
+  }, [selectedBranchId, userId, user?.role, user?.scopeType, selectedYear?.id]);
 
   useEffect(() => {
-    if (!selectedClass) { setClassRows([]); return; }
+    if (!selectedClass?._id) {
+      setSummarySemester(null);
+      setSummarySubjects([]);
+      setSummaryGrades([]);
+      setSummaryStudents([]);
+      return;
+    }
     let active = true;
-    setLoadingClassGrades(true);
-    const subject = selectedClass.subject || 'General';
-    axios.get(`/classroom/grades/${selectedClass._id}/${encodeURIComponent(subject)}`)
+    setLoadingSummary(true);
+    const params = activeSemester?.id ? { semesterId: activeSemester.id } : undefined;
+    axios.get(`/classroom/grades/class-summary/${selectedClass._id}`, { params })
       .then((r) => {
         if (!active) return;
-        const gradeMap = new Map(
-          (r.data || []).map((g) => [g.student?._id || g.student, g]),
-        );
-        const roster = (selectedClass.students || []).map((student) => {
-          const grade = gradeMap.get(student._id);
-          return { student, marks: grade?.marks || {}, gradeId: grade?._id || null };
-        });
-        setClassRows(roster);
+        setSummarySemester(r.data?.semester || null);
+        setSummarySubjects(Array.isArray(r.data?.subjects) ? r.data.subjects : []);
+        setSummaryGrades(Array.isArray(r.data?.grades) ? r.data.grades : []);
+        setSummaryStudents(Array.isArray(r.data?.students) ? r.data.students : (selectedClass.students || []));
       })
-      .catch(() => toast.error('Failed to load grades.'))
-      .finally(() => { if (active) setLoadingClassGrades(false); });
+      .catch(() => {
+        if (!active) return;
+        setSummarySubjects([]);
+        setSummaryGrades([]);
+        setSummaryStudents(selectedClass.students || []);
+      })
+      .finally(() => {
+        if (active) setLoadingSummary(false);
+      });
     return () => { active = false; };
-  }, [selectedClass]);
+  }, [selectedClass?._id, activeSemester?.id]);
+
+  const studentSubjectGradeMap = useMemo(() => {
+    const map = new Map();
+    summaryGrades.forEach((g) => {
+      const sid = g.student;
+      const subj = g.subject || 'General';
+      if (!sid) return;
+      if (!map.has(sid)) map.set(sid, new Map());
+      map.get(sid).set(subj, g);
+    });
+    return map;
+  }, [summaryGrades]);
+
+  const classRows = useMemo(
+    () => (summaryStudents.length > 0 ? summaryStudents : (selectedClass?.students || [])).map((student) => ({ student })),
+    [summaryStudents, selectedClass],
+  );
 
   const filteredClassRows = useMemo(() => {
     let list = classRows;
@@ -251,92 +286,98 @@ export default function GradesContent({ canEdit = false }) {
     );
   }, [classRows, selectedSectionId, classSearch]);
 
-  const startEditRow = (row) => {
-    setEditingRowId(row.student._id);
-    // Build initial edit state keyed by component name
-    const initial = {};
-    components.forEach(c => {
-      initial[c.field] = row.marks?.[c.field] ?? null;
-    });
-    setEditRowMarks(initial);
-  };
-
-  const handleEditRowChange = (field, value) => {
-    const component = components.find(c => c.field === field);
-    const maxScore = component?.weight || 100;
-    setEditRowMarks((prev) => ({ ...prev, [field]: value === '' || value === null ? null : Math.min(maxScore, Math.max(0, Number(value))) }));
-  };
-
-  const handleSaveRow = async (row) => {
-    setSavingRow(true);
-    try {
-      // Build marks object using component names as keys
-      const marks = {};
-      components.forEach(c => { marks[c.field] = editRowMarks[c.field] ?? null; });
-
-      await axios.post('/classroom/grades', {
-        classId: selectedClass._id,
-        subject: selectedClass.subject || 'General',
-        gradesData: [{ student: row.student._id, marks }],
-      }, {
-        headers: historicalEditEnabled && historicalReason ? { 'x-modification-reason': historicalReason } : {}
-      });
-      toast.success('Grade saved.');
-      setEditingRowId(null);
-      // Reload grades from server to ensure correct data (backend stores as percentages)
-      const subject = selectedClass.subject || 'General';
-      axios.get(`/classroom/grades/${selectedClass._id}/${encodeURIComponent(subject)}`)
-        .then((r) => {
-          const gradeMap = new Map(
-            (r.data || []).map((g) => [g.student?._id || g.student, g]),
-          );
-          setClassRows((prev) =>
-            prev.map((r) => {
-              const grade = gradeMap.get(r.student._id);
-              return { student: r.student, marks: grade?.marks || {}, gradeId: grade?._id || null };
-            })
-          );
-        })
-        .catch(() => toast.error('Failed to reload grades.'));
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to save grade.');
-    } finally {
-      setSavingRow(false);
-    }
-  };
-
-  const handleCancelRow = () => {
-    setEditingRowId(null);
-    setEditRowMarks({});
-  };
+  const totalPages = Math.max(1, Math.ceil(filteredClassRows.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const paginatedClassRows = useMemo(
+    () => filteredClassRows.slice(startIndex, startIndex + pageSize),
+    [filteredClassRows, startIndex, pageSize],
+  );
 
   // ── student detail view ──────────────────────────────────────────────────
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [studentGrades, setStudentGrades] = useState([]);
   const [loadingStudentGrades, setLoadingStudentGrades] = useState(false);
+  const [expandedGradeIds, setExpandedGradeIds] = useState(() => new Set());
   const [editingId, setEditingId] = useState(null);
   const [editMarks, setEditMarks] = useState({});
   const [saving, setSaving] = useState(false);
+  const [recallingGradeId, setRecallingGradeId] = useState(null);
 
   const openStudent = useCallback((student) => {
     setSelectedStudent(student);
-    setStudentGrades([]);
+    setExpandedGradeIds(new Set());
     setEditingId(null);
+
+    // Use already-loaded class summary grades for instant 0ms open (zero extra network wait)
+    const preloaded = summaryGrades
+      .filter((g) => g.student === student._id)
+      .map((g) => ({
+        ...g,
+        classRef: g.classRef || (selectedClass ? { _id: selectedClass._id, id: selectedClass._id, name: selectedClass.name } : null),
+      }));
+
+    if (preloaded.length > 0 || !loadingSummary) {
+      setStudentGrades(preloaded);
+      setLoadingStudentGrades(false);
+      return;
+    }
+
+    setStudentGrades([]);
     setLoadingStudentGrades(true);
     axios.get(`/classroom/grades/student/${student._id}`)
       .then((r) => setStudentGrades(r.data || []))
       .catch(() => toast.error('Failed to load student grades.'))
       .finally(() => setLoadingStudentGrades(false));
-  }, []);
+  }, [summaryGrades, selectedClass, loadingSummary]);
+
+  const toggleDetails = (gradeId) => {
+    setExpandedGradeIds((prev) => {
+      const next = new Set(prev);
+      next.has(gradeId) ? next.delete(gradeId) : next.add(gradeId);
+      return next;
+    });
+  };
 
   const startEdit = (grade) => {
     setEditingId(grade._id);
+    setExpandedGradeIds((prev) => new Set(prev).add(grade._id));
     // Build edit state keyed by component name
     const initial = {};
     components.forEach(c => {
       initial[c.field] = grade.marks?.[c.field] ?? null;
     });
     setEditMarks(initial);
+  };
+
+  const handleRecallGrade = async (grade) => {
+    const { isConfirmed } = await showDangerConfirmDialog({
+      title: 'Recall Grade to Draft?',
+      text: `Recall ${grade.subject || 'this subject'} for ${selectedStudent?.user?.name || 'this student'} back to Draft so the teacher can edit and resubmit?`,
+      confirmButtonText: 'Yes, Recall to Draft',
+    });
+    if (!isConfirmed) return;
+
+    setRecallingGradeId(grade._id);
+    try {
+      const res = await axios.post('/classroom/grades/recall', {
+        classId: grade.class,
+        subject: grade.subject || 'General',
+        studentIds: [selectedStudent._id],
+        semesterId: grade.semester?.id || undefined,
+      });
+      toast.success(res.data?.message || 'Grade recalled to Draft.');
+      const refreshed = await axios.get(`/classroom/grades/student/${selectedStudent._id}`, { headers: { 'x-no-cache': '1' } });
+      const freshList = refreshed.data || [];
+      setStudentGrades(freshList);
+      setSummaryGrades((prev) =>
+        prev.map((g) => freshList.find((fg) => fg._id === g._id) || g),
+      );
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to recall grade.');
+    } finally {
+      setRecallingGradeId(null);
+    }
   };
 
   const handleEditChange = (field, value) => {
@@ -362,8 +403,14 @@ export default function GradesContent({ canEdit = false }) {
       toast.success('Grade saved.');
       setEditingId(null);
       // Reload student grades from server to ensure correct data
-      axios.get(`/classroom/grades/student/${selectedStudent._id}`)
-        .then((r) => setStudentGrades(r.data || []))
+      axios.get(`/classroom/grades/student/${selectedStudent._id}`, { headers: { 'x-no-cache': '1' } })
+        .then((r) => {
+          const freshList = r.data || [];
+          setStudentGrades(freshList);
+          setSummaryGrades((prev) =>
+            prev.map((g) => freshList.find((fg) => fg._id === g._id) || g),
+          );
+        })
         .catch(() => toast.error('Failed to reload grades.'));
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to save grade.');
@@ -371,9 +418,6 @@ export default function GradesContent({ canEdit = false }) {
       setSaving(false);
     }
   };
-
-  // ── class summary stats ──────────────────────────────────────────────────
-  const gradedRows = classRows.filter((r) => components.some((c) => r.marks?.[c.field] != null));
 
   // ── render ────────────────────────────────────────────────────────────────
   return selectedStudent ? (
@@ -426,103 +470,196 @@ export default function GradesContent({ canEdit = false }) {
         </div>
       )}
 
-      {/* Subject cards */}
+      {/* Subject grades table */}
       {loadingStudentGrades ? (
-        <div className="flex items-center justify-center py-20 text-slate-400">
+        <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-20 text-slate-400 shadow-sm">
           <div className="mr-3 h-5 w-5 animate-spin rounded-full border-2 border-slate-200 border-t-slate-600" />
           Loading grades…
         </div>
       ) : studentGrades.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-400">
+        <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-400 shadow-sm">
           No grade records for this student yet.
         </div>
       ) : (
-        <div className="space-y-4">
-          {studentGrades.map((grade) => {
-            const isEditing = editingId === grade._id;
-            const displayMarks = isEditing ? editMarks : (grade.marks || {});
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-5 py-3.5 font-semibold">Subject</th>
+                  <th className="px-4 py-3.5 font-semibold">Class / Semester</th>
+                  <th className="px-4 py-3.5 font-semibold">Status</th>
+                  <th className="px-4 py-3.5 text-center font-semibold">Total Score</th>
+                  <th className="px-4 py-3.5 text-center font-semibold">Result</th>
+                  <th className="px-5 py-3.5 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {studentGrades.map((grade) => {
+                  const isEditing = editingId === grade._id;
+                  const isExpanded = expandedGradeIds.has(grade._id) || isEditing;
+                  const displayMarks = isEditing ? editMarks : (grade.marks || {});
+                  const totalScore = Number(grade.percentage ?? grade.total ?? 0);
+                  const passMark = Number(gradingConfig.passMark ?? 50);
+                  const isPassed = totalScore >= passMark;
+                  const status = grade.submissionStatus || 'Draft';
+                  const statusBadge =
+                    status === 'ApprovedByHomeroom'
+                      ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                      : status === 'SubmittedToHomeroom'
+                      ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                      : 'bg-slate-100 text-slate-600 ring-slate-500/20';
+                  const statusLabel =
+                    status === 'ApprovedByHomeroom'
+                      ? 'Approved'
+                      : status === 'SubmittedToHomeroom'
+                      ? 'Submitted'
+                      : 'Draft';
 
-            return (
-              <div key={grade._id} className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-                {/* Subject header */}
-                <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-                  <div>
-                    <div className="font-bold text-slate-900">{grade.subject || 'General'}</div>
-                    <div className="text-xs text-slate-400">{grade.classRef?.name || '—'}</div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    {canEdit && canEditEffective && (
-                      isEditing ? (
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => setEditingId(null)}
-                            className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            onClick={() => handleSave(grade)}
-                            disabled={saving}
-                            className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-                          >
-                            {saving ? 'Saving…' : 'Save'}
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => startEdit(grade)}
-                          className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
-                        >
-                          Edit
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
-
-                {/* Score tiles */}
-                <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-4">
-                  {components.map((c) => (
-                    <div key={c.field} className="rounded-xl bg-slate-50 p-3">
-                      <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                        {c.label} <span className="font-normal">(out of {c.weight})</span>
-                      </div>
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          min="0"
-                          max={c.weight}
-                          value={displayMarks[c.field] ?? ''}
-                          onChange={(e) => handleEditChange(c.field, e.target.value === '' ? null : e.target.value)}
-                          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-center text-sm font-bold outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20"
-                          placeholder="—"
-                        />
-                      ) : (
-                        <div className={`mt-2 text-xl font-black ${displayMarks[c.field] != null ? 'text-slate-900' : 'text-slate-300'}`}>
-                          {displayMarks[c.field] != null ? displayMarks[c.field] : '—'}
-                          {displayMarks[c.field] != null && (
-                            <span className="ml-1 text-xs font-normal text-slate-400">/ {c.weight}</span>
-                          )}
-                        </div>
+                  return (
+                    <Fragment key={grade._id}>
+                      <tr className="transition hover:bg-slate-50/70">
+                        <td className="px-5 py-3.5 font-bold text-slate-900">
+                          {grade.subject || 'General'}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs text-slate-500">
+                          <div className="font-medium text-slate-700">{grade.classRef?.name || '—'}</div>
+                          {grade.semester?.name && <div>{grade.semester.name}</div>}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ring-inset ${statusBadge}`}>
+                            {statusLabel}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 text-center font-black tabular-nums text-slate-900">
+                          {totalScore.toFixed(1)} <span className="text-xs font-normal text-slate-400">/ 100</span>
+                        </td>
+                        <td className="px-4 py-3.5 text-center">
+                          <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                            isPassed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                          }`}>
+                            {isPassed ? 'Pass' : 'Fail'}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleDetails(grade._id)}
+                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                            >
+                              {isExpanded ? 'Hide Details' : 'Show Details'}
+                            </button>
+                            {canEdit && canEditEffective && status !== 'Draft' && !isEditing && (
+                              <button
+                                type="button"
+                                onClick={() => handleRecallGrade(grade)}
+                                disabled={recallingGradeId === grade._id}
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                              >
+                                {recallingGradeId === grade._id ? 'Recalling…' : 'Recall to Draft'}
+                              </button>
+                            )}
+                            {canEdit && canEditEffective && (
+                              isEditing ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingId(null)}
+                                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSave(grade)}
+                                    disabled={saving}
+                                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                                  >
+                                    {saving ? 'Saving…' : 'Save'}
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(grade)}
+                                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
+                                >
+                                  Edit
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr key={`${grade._id}-details`} className="bg-slate-50/70">
+                          <td colSpan={6} className="px-5 py-4">
+                            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                              <table className="w-full text-left text-xs">
+                                <thead>
+                                  <tr className="border-b border-slate-100 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-400">
+                                    <th className="px-4 py-2.5 font-semibold">Assessment</th>
+                                    <th className="px-4 py-2.5 text-center font-semibold">Weight</th>
+                                    <th className="px-4 py-2.5 text-center font-semibold">Score</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {components.map((c) => (
+                                    <tr key={c.field}>
+                                      <td className="px-4 py-2.5 font-semibold text-slate-800">{c.label}</td>
+                                      <td className="px-4 py-2.5 text-center text-slate-500">{c.weight}%</td>
+                                      <td className="px-4 py-2.5 text-center">
+                                        {isEditing ? (
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max={c.weight}
+                                            value={displayMarks[c.field] ?? ''}
+                                            onChange={(e) => handleEditChange(c.field, e.target.value === '' ? null : e.target.value)}
+                                            className="w-24 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-center text-xs font-bold outline-none focus:border-indigo-400 focus:bg-white"
+                                            placeholder="—"
+                                          />
+                                        ) : (
+                                          <span className={`font-bold tabular-nums ${displayMarks[c.field] != null ? 'text-slate-900' : 'text-slate-300'}`}>
+                                            {displayMarks[c.field] != null ? `${displayMarks[c.field]} / ${c.weight}` : '—'}
+                                          </span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
                       )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>
   ) : (
     /* ── Class list ───────────────────────────────────────────────────────── */
     <div>
-      <div className="mb-6">
-        <h1 className="text-3xl font-black tracking-tight text-slate-900">Grade Management</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Select a class, then click a student name to view all their subject scores.
-          {canEditEffective && ' SuperAdmin can edit individual subject grades.'}
-        </p>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-black tracking-tight text-slate-900">Grade Management</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Active semester marks by subject are shown beside each student. Click Show Details for per-assessment scores.
+            {canEditEffective && ' SuperAdmin can edit or recall grades.'}
+          </p>
+        </div>
+        {(summarySemester || activeSemester) && (
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+            <span>{(summarySemester || activeSemester).name}</span>
+          </div>
+        )}
       </div>
 
       {/* Controls */}
@@ -546,7 +683,7 @@ export default function GradesContent({ canEdit = false }) {
           <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">Class</label>
           <select
             value={selectedClassId}
-            onChange={(e) => { setSelectedClassId(e.target.value); setSelectedSectionId('all'); setClassSearch(''); }}
+            onChange={(e) => { setSelectedClassId(e.target.value); setSelectedSectionId('all'); setClassSearch(''); setCurrentPage(1); }}
             disabled={loadingClasses}
             className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 outline-none transition focus:border-slate-300 focus:ring-4 focus:ring-slate-900/5"
           >
@@ -561,7 +698,7 @@ export default function GradesContent({ canEdit = false }) {
             <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">Section</label>
             <select
               value={selectedSectionId}
-              onChange={(e) => setSelectedSectionId(e.target.value)}
+              onChange={(e) => { setSelectedSectionId(e.target.value); setCurrentPage(1); }}
               className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 outline-none transition focus:border-slate-300 focus:ring-4 focus:ring-slate-900/5"
             >
               <option value="all">All Sections</option>
@@ -575,22 +712,12 @@ export default function GradesContent({ canEdit = false }) {
           <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">Search</label>
           <input
             value={classSearch}
-            onChange={(e) => setClassSearch(e.target.value)}
+            onChange={(e) => { setClassSearch(e.target.value); setCurrentPage(1); }}
             placeholder="Name or ID…"
             className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-slate-300 focus:ring-4 focus:ring-slate-900/5"
           />
         </div>
       </div>
-
-      {/* Summary cards */}
-      {gradedRows.length > 0 && (
-        <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Graded</p>
-            <p className="mt-1.5 text-2xl font-black text-slate-900">{gradedRows.length} / {classRows.length}</p>
-          </div>
-        </div>
-      )}
 
       {/* Student table */}
       <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -607,11 +734,6 @@ export default function GradesContent({ canEdit = false }) {
             <p className="text-sm font-semibold text-slate-500">No classes assigned</p>
             <p className="mt-1 text-xs text-slate-400">You have no classes assigned yet. Contact your administrator.</p>
           </div>
-        ) : loadingClassGrades ? (
-          <div className="flex items-center justify-center py-20 text-slate-400">
-            <div className="mr-3 h-5 w-5 animate-spin rounded-full border-2 border-slate-200 border-t-slate-600" />
-            Loading…
-          </div>
         ) : filteredClassRows.length === 0 ? (
           <p className="py-16 text-center text-sm text-slate-400">
             {classRows.length === 0 ? 'No students in this class.' : 'No students match your search.'}
@@ -620,23 +742,84 @@ export default function GradesContent({ canEdit = false }) {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-5 py-4 font-semibold">Student</th>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs uppercase tracking-wide text-slate-500">
+                  <th className="sticky left-0 z-10 bg-slate-50 px-5 py-3.5 font-semibold">Student</th>
+                  {summarySubjects.map((subj) => (
+                    <th key={subj} className="whitespace-nowrap px-3 py-3.5 text-center font-semibold">
+                      {subj}
+                    </th>
+                  ))}
+                  {summarySubjects.length > 0 && (
+                    <th className="whitespace-nowrap px-3 py-3.5 text-center font-semibold">Avg</th>
+                  )}
+                  <th className="px-5 py-3.5 text-right font-semibold">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-50">
-                {filteredClassRows.map((row) => {
-                  const isEditing = editingRowId === row.student._id;
-                  const displayMarks = isEditing ? editRowMarks : (row.marks || {});
+              <tbody className="divide-y divide-slate-100">
+                {paginatedClassRows.map((row) => {
+                  const subjMap = studentSubjectGradeMap.get(row.student._id);
+                  const gradedTotals = summarySubjects
+                    .map((subj) => subjMap?.get(subj))
+                    .filter(Boolean)
+                    .map((g) => Number(g.percentage ?? g.total ?? 0));
+                  const avg = gradedTotals.length > 0
+                    ? (gradedTotals.reduce((a, b) => a + b, 0) / gradedTotals.length).toFixed(1)
+                    : null;
+                  const passMark = Number(gradingConfig.passMark ?? 50);
 
                   return (
                     <tr key={row.student._id} className="transition hover:bg-slate-50">
-                      <td className="px-5 py-3.5">
+                      <td className="sticky left-0 z-10 bg-white px-5 py-3.5">
                         <button onClick={() => openStudent(row.student)} className="group text-left">
                           <div className="font-semibold text-indigo-600 group-hover:underline">
                             {row.student.user?.name || '—'}
                           </div>
                           <div className="text-xs text-slate-400">{row.student.studentId}</div>
+                        </button>
+                      </td>
+                      {summarySubjects.map((subj) => {
+                        const g = subjMap?.get(subj);
+                        if (!g) {
+                          return (
+                            <td key={subj} className="px-3 py-3.5 text-center text-xs text-slate-300">
+                              —
+                            </td>
+                          );
+                        }
+                        const score = Number(g.percentage ?? g.total ?? 0);
+                        const passed = score >= passMark;
+                        const dotColor =
+                          g.submissionStatus === 'ApprovedByHomeroom'
+                            ? 'bg-emerald-500'
+                            : g.submissionStatus === 'SubmittedToHomeroom'
+                            ? 'bg-amber-500'
+                            : 'bg-slate-400';
+                        return (
+                          <td key={subj} className="px-3 py-3.5 text-center">
+                            <span
+                              title={`${subj}: ${score.toFixed(1)}/100 (${g.submissionStatus || 'Draft'})`}
+                              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                passed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
+                              {score.toFixed(1)}
+                            </span>
+                          </td>
+                        );
+                      })}
+                      {summarySubjects.length > 0 && (
+                        <td className="px-3 py-3.5 text-center font-black tabular-nums text-slate-900">
+                          {avg != null ? `${avg}%` : '—'}
+                        </td>
+                      )}
+                      <td className="px-5 py-3.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openStudent(row.student)}
+                          className="whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                        >
+                          {loadingSummary ? 'Loading…' : 'Show Details'}
                         </button>
                       </td>
                     </tr>
@@ -646,9 +829,48 @@ export default function GradesContent({ canEdit = false }) {
             </table>
           </div>
         )}
-        <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">
-          Click a student name to view all their subjects and detailed scores.
-        </div>
+        {filteredClassRows.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+            <div className="flex items-center gap-2">
+              <span>
+                Showing <strong className="text-slate-700">{startIndex + 1}</strong>–
+                <strong className="text-slate-700">{Math.min(startIndex + pageSize, filteredClassRows.length)}</strong> of{' '}
+                <strong className="text-slate-700">{filteredClassRows.length}</strong> students
+              </span>
+              <select
+                aria-label="Students per page"
+                value={pageSize}
+                onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 outline-none"
+              >
+                <option value={15}>15 / page</option>
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="px-2 font-semibold text-slate-700">
+                Page {safePage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safePage >= totalPages}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

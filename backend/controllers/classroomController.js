@@ -30,6 +30,15 @@ const invalidateClassroomsCache = async () => {
     console.error('Failed to bump classrooms cache version:', cacheErr.message);
   }
 };
+
+const isGradeSubmissionOpen = async () => {
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { key: 'grading' } });
+    return Boolean(row?.value?.gradeSubmissionOpen);
+  } catch {
+    return false;
+  }
+};
 const {
   resolveRequestedBranchId,
   validateTargetBranchAccess,
@@ -249,15 +258,12 @@ const resolveTeacherClass = async (teacherId, classId, studentIds = []) => {
 // @access  Private (Teacher/Admin)
 const getClassroomOptions = async (req, res) => {
   try {
-    if (!shouldBypassCache(req)) {
+    const isLean = req.query.lean === 'true';
+    if (!isLean && !shouldBypassCache(req)) {
       const teacherId = req.user?._id || null;
       const cacheKey = classroomOptionsKey(req.branchFilter || {}, req.user?.role, teacherId);
       const cached = await getCachedJson(cacheKey);
       if (cached) return res.status(200).json(cached);
-
-      // If a cached response exists, it will already have returned above.
-      // We still continue to compute and then store.
-      // (Avoid writing cache for empty/broken payloads.)
     }
 
     let where = { ...(req.branchFilter || {}) };
@@ -306,39 +312,61 @@ const getClassroomOptions = async (req, res) => {
       };
     }
 
-    const classes = await prisma.class.findMany({
-      where,
-      include: {
-        teacher: {
-          include: {
-            user: { select: { id: true, name: true, email: true } }
-          }
-        },
-        students: {
-          include: {
-            user: { select: { id: true, name: true, email: true } }
-          }
-        },
-        sections: {
-          include: {
-            enrollments: {
-              where: {
-                status: { in: ['Enrolled', 'Promoted', 'Repeated'] },
-                ...(targetYearId ? { academicYearId: targetYearId } : {})
+    const classes = isLean
+      ? await prisma.class.findMany({
+          where,
+          select: {
+            id: true,
+            name: true,
+            grade: true,
+            subject: true,
+            branchId: true,
+            stream: true,
+            teacherId: true,
+            sections: {
+              select: {
+                id: true,
+                name: true,
+                homeroomTeacherId: true,
               },
+              orderBy: { name: 'asc' },
+            },
+          },
+          orderBy: { name: 'asc' },
+        })
+      : await prisma.class.findMany({
+          where,
+          include: {
+            teacher: {
               include: {
-                student: {
+                user: { select: { id: true, name: true, email: true } }
+              }
+            },
+            students: {
+              include: {
+                user: { select: { id: true, name: true, email: true } }
+              }
+            },
+            sections: {
+              include: {
+                enrollments: {
+                  where: {
+                    status: { in: ['Enrolled', 'Promoted', 'Repeated'] },
+                    ...(targetYearId ? { academicYearId: targetYearId } : {})
+                  },
                   include: {
-                    user: { select: { id: true, name: true, email: true } }
+                    student: {
+                      include: {
+                        user: { select: { id: true, name: true, email: true } }
+                      }
+                    }
                   }
                 }
               }
             }
-          }
-        }
-      },
-      orderBy: { createdAt: 'desc' }
-    });
+          },
+          orderBy: { createdAt: 'desc' }
+        });
 
     const responseClasses = classes.map(c => {
       const isClassWideTeacher = !teacherProfile || c.teacherId === teacherProfile.id || classWideAssignmentClassIds.has(c.id);
@@ -937,6 +965,17 @@ const saveGrades = async (req, res) => {
       return res.status(histCheck.status).json({ message: histCheck.message });
     }
 
+    // SuperAdmin controls when teachers are allowed to publish grades to homeroom
+    if (submitToHomeroom && !histCheck.reason && req.user?.role !== 'SuperAdmin') {
+      const submissionOpen = await isGradeSubmissionOpen();
+      if (!submissionOpen) {
+        return res.status(403).json({
+          message: 'Grade submission is currently closed by the Super Admin.',
+          code: 'GRADE_SUBMISSION_CLOSED',
+        });
+      }
+    }
+
     // Validate all submitted students belong to the target class / enrollment before any writes
     const studentValidation = await validateStudentsForClass(prisma, {
       targetClass: klass,
@@ -1123,6 +1162,16 @@ const saveGrades = async (req, res) => {
         };
 
         if (existingGrade) {
+          // Do not overwrite already-submitted or approved grades during a draft save; require recall first
+          if (
+            !submitToHomeroom &&
+            !histCheck.reason &&
+            req.user?.role !== 'SuperAdmin' &&
+            (existingGrade.submissionStatus === 'SubmittedToHomeroom' || existingGrade.submissionStatus === 'ApprovedByHomeroom')
+          ) {
+            return existingGrade;
+          }
+
           if (histCheck.reason && (
             existingGrade.quiz !== quiz ||
             existingGrade.assignment !== assignment ||
@@ -1216,6 +1265,119 @@ const saveGrades = async (req, res) => {
     res.status(200).json({ message: submitToHomeroom ? 'Grades submitted to homeroom teacher successfully' : 'Grades saved successfully', results });
   } catch (error) {
     return sendSafeError(res, error, { context: 'saveGrades' });
+  }
+};
+
+const recallGrades = async (req, res) => {
+  try {
+    const { classId, subject, semesterId, studentIds, reason } = req.body || {};
+    if (!classId || !subject) {
+      return res.status(400).json({ message: 'classId and subject are required.' });
+    }
+
+    const klass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, branchId: true, name: true, academicYearId: true }
+    });
+    if (!klass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+    if (!hasAdminBranchAccess(req, klass.branchId)) {
+      return res.status(403).json({ message: 'Access denied. Class does not belong to your branch.' });
+    }
+
+    const isAdminOrSuper = req.user?.role === 'Admin' || req.user?.role === 'SuperAdmin';
+    if (!isAdminOrSuper) {
+      const authorization = await ensureTeacherAuthorization(req, classId, Array.isArray(studentIds) ? studentIds : []);
+      if (!authorization.ok) {
+        return res.status(authorization.status).json({ message: authorization.message });
+      }
+      const submissionOpen = await isGradeSubmissionOpen();
+      if (!submissionOpen) {
+        return res.status(403).json({
+          message: 'Grade submission is currently closed by the Super Admin. Recall is unavailable.',
+          code: 'GRADE_SUBMISSION_CLOSED',
+        });
+      }
+    }
+
+    const targetYear = await getSelectedYear(req, klass.branchId);
+    const targetYearId = targetYear?.id || klass.academicYearId;
+
+    let resolvedSemesterId = semesterId || null;
+    if (!resolvedSemesterId && targetYearId) {
+      const activeSem = await prisma.semester.findFirst({
+        where: { isActive: true, academicYearId: targetYearId },
+        select: { id: true }
+      }) || await prisma.semester.findFirst({
+        where: { academicYearId: targetYearId },
+        orderBy: { order: 'asc' },
+        select: { id: true }
+      });
+      resolvedSemesterId = activeSem?.id || null;
+    }
+
+    const baseWhere = {
+      classId,
+      subject,
+      ...(targetYearId ? { academicYearId: targetYearId } : {}),
+      ...(resolvedSemesterId ? { semesterId: resolvedSemesterId } : {}),
+      ...(Array.isArray(studentIds) && studentIds.length > 0 ? { studentId: { in: studentIds } } : {}),
+    };
+
+    const allowedStatuses = isAdminOrSuper
+      ? ['SubmittedToHomeroom', 'ApprovedByHomeroom']
+      : ['SubmittedToHomeroom'];
+
+    const matchingGrades = await prisma.grade.findMany({
+      where: baseWhere,
+      select: { id: true, submissionStatus: true }
+    });
+
+    const recallIds = matchingGrades
+      .filter((g) => allowedStatuses.includes(g.submissionStatus))
+      .map((g) => g.id);
+
+    if (recallIds.length === 0) {
+      const hasApproved = matchingGrades.some((g) => g.submissionStatus === 'ApprovedByHomeroom');
+      if (!isAdminOrSuper && hasApproved) {
+        return res.status(409).json({
+          message: 'These grades have already been approved by the Homeroom Teacher. Ask an Admin or Super Admin to recall them.'
+        });
+      }
+      return res.status(400).json({ message: 'No submitted grades found to recall.' });
+    }
+
+    await prisma.grade.updateMany({
+      where: { id: { in: recallIds } },
+      data: {
+        submissionStatus: 'Draft',
+        submittedAt: null,
+        submittedToId: null,
+        ...(isAdminOrSuper ? { approvedAt: null, approvedById: null } : {}),
+      }
+    });
+
+    try {
+      const { logActivity } = require('../middleware/auditLogger');
+      await logActivity(
+        req.user._id,
+        'Recall Grades',
+        recallIds.join(','),
+        `Recalled ${recallIds.length} ${subject} grade(s) in ${klass.name} back to Draft${reason ? `: ${reason}` : ''}`
+      );
+    } catch (auditErr) {
+      console.error('Failed to log grade recall:', auditErr.message);
+    }
+
+    await invalidateClassroomsCache();
+
+    return res.status(200).json({
+      message: `Recalled ${recallIds.length} grade(s) back to Draft for editing.`,
+      recalledCount: recallIds.length,
+    });
+  } catch (error) {
+    return sendSafeError(res, error, { context: 'recallGrades' });
   }
 };
 
@@ -1760,6 +1922,156 @@ const getGrades = async (req, res) => {
     });
 
     res.status(200).json(responseGrades);
+  } catch (error) {
+    return sendSafeError(res, error);
+  }
+};
+
+const getClassGradeSummary = async (req, res) => {
+  try {
+    const { classId } = req.params;
+    const { semesterId } = req.query;
+
+    const targetClass = await prisma.class.findUnique({
+      where: { id: classId },
+      select: { id: true, branchId: true, academicYearId: true }
+    });
+    if (!targetClass) {
+      return res.status(404).json({ message: 'Class not found.' });
+    }
+
+    if (req.user.role === 'Admin') {
+      if (req.branchFilter?.branchId && targetClass.branchId !== req.branchFilter.branchId) {
+        return res.status(403).json({ message: 'Access denied. Class is not in your branch.' });
+      }
+    } else if (req.user.role !== 'Admin' && req.user.role !== 'SuperAdmin') {
+      const teacher = await getTeacherProfile(req.user._id);
+      if (!teacher) return res.status(404).json({ message: 'Teacher profile not found' });
+      const allowed = await isTeacherAssignedToClass(teacher.id, classId);
+      if (!allowed) {
+        return res.status(403).json({ message: 'Access denied. This class is not assigned to you.' });
+      }
+    }
+
+    const targetYear = await getSelectedYear(req, targetClass.branchId);
+    const targetYearId = targetYear?.id || targetClass.academicYearId;
+
+    let resolvedSemester = null;
+    if (semesterId) {
+      resolvedSemester = await prisma.semester.findUnique({
+        where: { id: semesterId },
+        select: { id: true, name: true, order: true }
+      });
+    } else if (targetYearId) {
+      resolvedSemester = await prisma.semester.findFirst({
+        where: { isActive: true, academicYearId: targetYearId },
+        select: { id: true, name: true, order: true }
+      }) || await prisma.semester.findFirst({
+        where: { academicYearId: targetYearId },
+        orderBy: { order: 'asc' },
+        select: { id: true, name: true, order: true }
+      });
+    }
+
+    const [grades, classRoster] = await Promise.all([
+      prisma.grade.findMany({
+        where: {
+          classId,
+          ...(targetYearId ? { academicYearId: targetYearId } : {}),
+          ...(resolvedSemester?.id ? { semesterId: resolvedSemester.id } : {}),
+        },
+        select: {
+          id: true,
+          studentId: true,
+          classId: true,
+          subject: true,
+          teacherId: true,
+          quiz: true,
+          assignment: true,
+          test: true,
+          midterm: true,
+          final: true,
+          componentScores: true,
+          maxTotal: true,
+          total: true,
+          percentage: true,
+          submissionStatus: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+        orderBy: [{ subject: 'asc' }],
+      }),
+      prisma.class.findUnique({
+        where: { id: classId },
+        select: {
+          students: {
+            select: {
+              id: true,
+              studentId: true,
+              user: { select: { id: true, name: true } }
+            }
+          },
+          sections: {
+            select: {
+              id: true,
+              name: true,
+              enrollments: {
+                where: {
+                  status: { in: ['Enrolled', 'Promoted', 'Repeated'] },
+                  ...(targetYearId ? { academicYearId: targetYearId } : {})
+                },
+                select: {
+                  student: {
+                    select: {
+                      id: true,
+                      studentId: true,
+                      user: { select: { id: true, name: true } }
+                    }
+                  }
+                }
+              }
+            },
+            orderBy: { name: 'asc' }
+          }
+        }
+      })
+    ]);
+
+    const studentToSec = new Map();
+    (classRoster?.sections || []).forEach((sec) => {
+      (sec.enrollments || []).forEach((e) => {
+        if (e.student) studentToSec.set(e.student.id, { sectionId: sec.id, sectionName: sec.name });
+      });
+    });
+    const enrolledList = (classRoster?.sections || [])
+      .flatMap((sec) => (sec.enrollments || []).map((e) => e.student).filter(Boolean));
+    const rosterSource = enrolledList.length > 0 ? enrolledList : (classRoster?.students || []);
+    const seenStudentIds = new Set();
+    const slimStudents = rosterSource
+      .filter((s) => s && !seenStudentIds.has(s.id) && seenStudentIds.add(s.id))
+      .map((s) => {
+        const sec = studentToSec.get(s.id);
+        return {
+          ...s,
+          _id: s.id,
+          sectionId: sec?.sectionId || null,
+          sectionName: sec?.sectionName || null,
+          user: s.user ? { ...s.user, _id: s.user.id } : null,
+        };
+      });
+
+    const subjects = [...new Set(grades.map((g) => g.subject || 'General'))].sort((a, b) => a.localeCompare(b));
+    const mappedGrades = grades.map((g) => ({
+      ...mapGradeToResponse(g),
+      semester: resolvedSemester,
+    }));
+
+    return res.status(200).json({
+      semester: resolvedSemester,
+      subjects,
+      grades: mappedGrades,
+      students: slimStudents,
+    });
   } catch (error) {
     return sendSafeError(res, error);
   }
@@ -3222,6 +3534,7 @@ module.exports = {
   unlockAttendance,
   saveGrades,
   getGrades,
+  getClassGradeSummary,
   getStudentGrades,
   getClassroomOptions,
   createClass,
@@ -3242,6 +3555,7 @@ module.exports = {
   updateClassSubjectTeacher,
   getSubmittedGradesForHomeroom,
   approveGrades,
+  recallGrades,
   setGradingStructure,
   getGradingStructure,
   resetBranchGradingStructure,
