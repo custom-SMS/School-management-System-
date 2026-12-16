@@ -303,6 +303,8 @@ export default function GradesContent({ canEdit = false }) {
   const [editMarks, setEditMarks] = useState({});
   const [saving, setSaving] = useState(false);
   const [recallingGradeId, setRecallingGradeId] = useState(null);
+  const [massRecallSubject, setMassRecallSubject] = useState('ALL');
+  const [massRecalling, setMassRecalling] = useState(false);
 
   const openStudent = useCallback((student) => {
     setSelectedStudent(student);
@@ -416,6 +418,61 @@ export default function GradesContent({ canEdit = false }) {
       toast.error(err.response?.data?.message || 'Failed to save grade.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const filteredStudentIdsSet = useMemo(
+    () => new Set(filteredClassRows.map((r) => r.student._id)),
+    [filteredClassRows],
+  );
+
+  const recallableGrades = useMemo(
+    () =>
+      summaryGrades.filter((g) => {
+        if (!filteredStudentIdsSet.has(g.student)) return false;
+        if (g.submissionStatus !== 'SubmittedToHomeroom' && g.submissionStatus !== 'ApprovedByHomeroom') {
+          return false;
+        }
+        if (massRecallSubject !== 'ALL' && (g.subject || 'General') !== massRecallSubject) {
+          return false;
+        }
+        return true;
+      }),
+    [summaryGrades, filteredStudentIdsSet, massRecallSubject],
+  );
+
+  const handleMassRecall = async () => {
+    if (!selectedClass?._id || recallableGrades.length === 0) return;
+    const scopeText = massRecallSubject === 'ALL' ? 'all subjects' : massRecallSubject;
+    const isFiltered = selectedSectionId !== 'all' || Boolean(classSearch.trim());
+    const { isConfirmed } = await showDangerConfirmDialog({
+      title: 'Mass Recall Grades to Draft?',
+      text: `Recall ${recallableGrades.length} submitted/approved grade(s) for ${scopeText} in ${selectedClass.name}${isFiltered ? ' (filtered students)' : ''} back to Draft? Teachers will be able to edit and resubmit them.`,
+      confirmButtonText: `Yes, Recall ${recallableGrades.length} Grade(s)`,
+    });
+    if (!isConfirmed) return;
+
+    setMassRecalling(true);
+    try {
+      const res = await axios.post('/classroom/grades/recall', {
+        classId: selectedClass._id,
+        ...(massRecallSubject !== 'ALL' ? { subject: massRecallSubject } : {}),
+        semesterId: summarySemester?.id || activeSemester?.id || undefined,
+        ...(isFiltered ? { studentIds: Array.from(filteredStudentIdsSet) } : {}),
+      });
+      toast.success(res.data?.message || 'Grades recalled to Draft.');
+      const refreshed = await axios.get(`/classroom/grades/class-summary/${selectedClass._id}`, {
+        params: (summarySemester?.id || activeSemester?.id) ? { semesterId: summarySemester?.id || activeSemester?.id } : undefined,
+        headers: { 'x-no-cache': '1' },
+      });
+      setSummarySemester(refreshed.data?.semester || null);
+      setSummarySubjects(Array.isArray(refreshed.data?.subjects) ? refreshed.data.subjects : []);
+      setSummaryGrades(Array.isArray(refreshed.data?.grades) ? refreshed.data.grades : []);
+      setSummaryStudents(Array.isArray(refreshed.data?.students) ? refreshed.data.students : (selectedClass.students || []));
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to recall grades.');
+    } finally {
+      setMassRecalling(false);
     }
   };
 
@@ -717,6 +774,32 @@ export default function GradesContent({ canEdit = false }) {
             className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-slate-300 focus:ring-4 focus:ring-slate-900/5"
           />
         </div>
+        {canEdit && canEditEffective && summarySubjects.length > 0 && (
+          <div className="lg:ml-auto">
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">Mass Recall</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Mass recall subject scope"
+                value={massRecallSubject}
+                onChange={(e) => setMassRecallSubject(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 outline-none transition focus:border-slate-300 focus:ring-4 focus:ring-slate-900/5"
+              >
+                <option value="ALL">All Subjects</option>
+                {summarySubjects.map((subj) => (
+                  <option key={subj} value={subj}>{subj}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleMassRecall}
+                disabled={massRecalling || recallableGrades.length === 0}
+                className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-40"
+              >
+                {massRecalling ? 'Recalling…' : `Recall to Draft (${recallableGrades.length})`}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Student table */}
