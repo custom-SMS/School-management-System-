@@ -20,7 +20,7 @@ const {
 const { verifyToken, verifyTokenOptional, checkRole, checkPermission, injectBranchFilter } = require('../middleware/authMiddleware');
 const { sensitiveLimiter } = require('../middleware/rateLimiter');
 const { globalCacheMiddleware } = require('../middleware/globalCacheMiddleware');
-const { invalidateResource } = require('../middleware/cacheMiddleware');
+const { setCacheResource, invalidateResource } = require('../middleware/cacheMiddleware');
 /**
  * @swagger
  * tags:
@@ -45,9 +45,9 @@ const { invalidateResource } = require('../middleware/cacheMiddleware');
 router.get('/', verifyToken, checkRole(['Admin', 'Teacher', 'SuperAdmin']), injectBranchFilter,globalCacheMiddleware, getStudents);
 
 router.get('/me/subjects', verifyToken, checkRole(['Student', 'Parent', 'SuperAdmin']),injectBranchFilter,
-globalCacheMiddleware, getStudentSubjectSummaries);
+setCacheResource('classrooms'), globalCacheMiddleware, getStudentSubjectSummaries);
 router.get('/me/subjects/:subjectKey/results', verifyToken, checkRole(['Student', 'Parent', 'SuperAdmin']), injectBranchFilter,
-globalCacheMiddleware,getStudentSubjectResults);
+setCacheResource('classrooms'), globalCacheMiddleware,getStudentSubjectResults);
 
 // Aggregated performance (grades + attendance) for one student
 /**

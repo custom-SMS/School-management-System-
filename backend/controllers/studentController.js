@@ -27,25 +27,44 @@ const resolveGradeCourseCode = (grade) => {
 const normalizeNumeric = (value) => {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
-  return Number.isFinite(num) ? num : null;
+  if (!Number.isFinite(num) || num === 0) return null;
+  return num;
 };
 
 const getGradeComponentScore = (grade, field) => {
-  const marks = grade.marks || {};
-  return normalizeNumeric(marks[field] ?? grade[field]);
+  const componentScores = grade.componentScores && typeof grade.componentScores === 'object' ? grade.componentScores : {};
+  const marks = grade.marks && typeof grade.marks === 'object' ? grade.marks : {};
+  if (Object.prototype.hasOwnProperty.call(componentScores, field)) {
+    return normalizeNumeric(componentScores[field]);
+  }
+  if (Object.prototype.hasOwnProperty.call(marks, field)) {
+    return normalizeNumeric(marks[field]);
+  }
+  const lower = String(field || '').toLowerCase();
+  return normalizeNumeric(grade[field] ?? grade[lower]);
+};
+
+const resolveGradingComponentDefs = (weights) => {
+  if (Array.isArray(weights?.components) && weights.components.length > 0) {
+    return weights.components.map((c) => ({
+      field: c.name,
+      label: c.name,
+      weight: Number(c.weight) || 0,
+    }));
+  }
+  const w = weights || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
+  return [
+    { field: 'quiz', label: 'Quiz', weight: Number(w.quizWeight ?? 10) },
+    { field: 'assignment', label: 'Assignment', weight: Number(w.assignmentWeight ?? 20) },
+    { field: 'midterm', label: 'Midterm', weight: Number(w.midtermWeight ?? 30) },
+    { field: 'final', label: 'Final', weight: Number(w.finalWeight ?? 40) },
+  ];
 };
 
 const buildAssessmentRowsFromGrade = (grade, weights) => {
-  // weights come from the active grading structure; fall back to defaults
-  const w = weights || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
-  const componentDefs = [
-    ['quiz', 'Quiz', w.quizWeight],
-    ['assignment', 'Assignment', w.assignmentWeight],
-    ['midterm', 'Midterm', w.midtermWeight],
-    ['final', 'Final', w.finalWeight],
-  ];
+  const componentDefs = resolveGradingComponentDefs(weights);
 
-  return componentDefs.map(([field, label, weight]) => {
+  return componentDefs.map(({ field, label, weight }) => {
     const score = getGradeComponentScore(grade, field);
     // null score means teacher hasn't entered a value — return the row with nulls so
     // the student portal can display '—' rather than hiding the row entirely
@@ -62,7 +81,7 @@ const buildAssessmentRowsFromGrade = (grade, weights) => {
       };
     }
     const raw = Number(score);
-    const contribution = raw > weight ? (raw / 100) * weight : raw;
+    const contribution = weight > 0 && raw > weight ? (raw / 100) * weight : raw;
     const percentage = weight > 0 ? Number(((contribution / weight) * 100).toFixed(2)) : 0;
     return {
       id: `${grade.id}-${field}`,
@@ -77,6 +96,47 @@ const buildAssessmentRowsFromGrade = (grade, weights) => {
   });
 };
 
+const resolveStudentGradeYearAndSemester = async (req, student, requestedSemesterId = null) => {
+  const superAdminYearHeader = req?.user?.role === 'SuperAdmin'
+    ? req?.headers?.['x-super-admin-year-view-id']
+    : null;
+
+  let semester = null;
+  if (requestedSemesterId) {
+    semester = await prisma.semester.findUnique({
+      where: { id: requestedSemesterId },
+      select: { id: true, name: true, academicYearId: true, order: true },
+    });
+  }
+
+  let selectedYear = null;
+  if (superAdminYearHeader) {
+    selectedYear = await getActiveAcademicYear({ selectedAcademicYear: req.selectedAcademicYear });
+  } else if (semester?.academicYearId) {
+    selectedYear = await prisma.academicYear.findUnique({
+      where: { id: semester.academicYearId },
+    });
+  } else {
+    selectedYear = await getActiveAcademicYear({
+      branchId: student?.branchId || null,
+      selectedAcademicYear: student?.branchId ? null : req.selectedAcademicYear,
+    });
+  }
+
+  if (!semester && selectedYear?.id) {
+    semester = await prisma.semester.findFirst({
+      where: { isActive: true, academicYearId: selectedYear.id },
+      select: { id: true, name: true, academicYearId: true, order: true },
+    }) || await prisma.semester.findFirst({
+      where: { academicYearId: selectedYear.id },
+      orderBy: { order: 'asc' },
+      select: { id: true, name: true, academicYearId: true, order: true },
+    });
+  }
+
+  return { selectedYear, semester };
+};
+
 const getPortalStudentByUserId = async (userId) => {
   return prisma.student.findUnique({
     where: { userId },
@@ -84,7 +144,7 @@ const getPortalStudentByUserId = async (userId) => {
       user: { select: { id: true, name: true, email: true } },
       enrollments: {
         include: {
-          section: { select: { id: true, name: true } },
+          section: { select: { id: true, name: true, classId: true, class: { select: { id: true, name: true } } } },
           academicYear: { select: { id: true, year: true, isActive: true } }
         },
         orderBy: { createdAt: 'desc' }
@@ -116,7 +176,7 @@ const resolvePortalStudent = async (req) => {
         user: { select: { id: true, name: true, email: true } },
         enrollments: {
           include: {
-            section: { select: { id: true, name: true } },
+            section: { select: { id: true, name: true, classId: true, class: { select: { id: true, name: true } } } },
             academicYear: { select: { id: true, year: true, isActive: true } }
           },
           orderBy: { createdAt: 'desc' }
@@ -1022,6 +1082,70 @@ const getStudents = async (req, res) => {
   }
 };
 
+const resolveEnrolledSubjectsForStudent = async (student, academicYearId) => {
+  const activeEnrollment = (student.enrollments || []).find((entry) => entry.academicYearId === academicYearId) || null;
+  const gradeLevel = activeEnrollment?.grade || student.grade || '';
+  const cleanStudentGrade = cleanGradeName(gradeLevel);
+  const classId = activeEnrollment?.section?.classId || null;
+  const className = activeEnrollment?.section?.class?.name || gradeLevel || null;
+
+  const [classSubjects, branchSubjects, timetableRows] = await Promise.all([
+    classId && prisma.classSubject?.findMany
+      ? prisma.classSubject.findMany({
+          where: { classId },
+          include: { subject: { select: { id: true, name: true } } },
+        }).catch(() => [])
+      : Promise.resolve([]),
+    cleanStudentGrade && prisma.subject?.findMany
+      ? prisma.subject.findMany({
+          where: student.branchId
+            ? { OR: [{ branchId: student.branchId }, { branchId: null }] }
+            : {},
+          select: { id: true, name: true, gradesOffered: true },
+        }).catch(() => [])
+      : Promise.resolve([]),
+    classId && prisma.timetable?.findMany
+      ? prisma.timetable.findMany({
+          where: {
+            classId,
+            academicYearId,
+            subjectId: { not: null },
+          },
+          include: { subject: { select: { id: true, name: true } } },
+        }).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const byKey = new Map();
+  const addSubject = (subj) => {
+    if (!subj?.name) return;
+    const norm = subj.name.trim().toLowerCase();
+    if (!norm) return;
+    if (!byKey.has(norm)) {
+      byKey.set(norm, {
+        subjectKey: String(subj.id || subj.name.trim()),
+        subjectId: subj.id || null,
+        subjectName: subj.name.trim(),
+        classId,
+        className,
+      });
+    }
+  };
+
+  (classSubjects || []).forEach((cs) => addSubject(cs.subject));
+  (branchSubjects || []).forEach((s) => {
+    const offered = Array.isArray(s.gradesOffered) ? s.gradesOffered : [];
+    const matchesGrade = offered.some((g) => {
+      const cleanOffered = cleanGradeName(g);
+      return cleanOffered && cleanOffered === cleanStudentGrade;
+    });
+    if (matchesGrade) addSubject(s);
+  });
+  (timetableRows || []).forEach((t) => addSubject(t.subject));
+
+  return Array.from(byKey.values());
+};
+
 const getStudentSubjectSummaries = async (req, res) => {
   try {
     const resolved = await resolvePortalStudent(req);
@@ -1029,7 +1153,8 @@ const getStudentSubjectSummaries = async (req, res) => {
       return res.status(resolved.error.status).json({ message: resolved.error.message });
     }
     const { student } = resolved;
-    const selectedYear = await getActiveAcademicYear({ selectedAcademicYear: req.selectedAcademicYear });
+    const selectedSemId = req.query.semesterId || null;
+    const { selectedYear, semester } = await resolveStudentGradeYearAndSemester(req, student, selectedSemId);
     if (!selectedYear) return res.status(404).json({ message: 'No active academic year found.' });
 
     // Fetch active grading weights for the student's branch (falling back to school-wide default)
@@ -1038,38 +1163,29 @@ const getStudentSubjectSummaries = async (req, res) => {
       branchId: student.branchId || null,
     })) || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
 
-    const componentDefs = [
-      ['quiz', gradingStructure.quizWeight],
-      ['assignment', gradingStructure.assignmentWeight],
-      ['midterm', gradingStructure.midtermWeight],
-      ['final', gradingStructure.finalWeight],
-    ];
+    const componentDefs = resolveGradingComponentDefs(gradingStructure);
 
-    // Recalculate total/percentage from raw marks — never trust the stored value
+    // Recalculate total/percentage from raw marks (supports dynamic componentScores + legacy columns)
     const recalcFromGrade = (grade) => {
-      const filled = componentDefs.filter(([field]) => {
-        const v = grade[field];
-        return v !== null && v !== undefined;
-      });
+      const filled = componentDefs.filter(({ field }) => getGradeComponentScore(grade, field) !== null);
       if (filled.length === 0) return { total: null, percentage: null };
-      const totalContrib = filled.reduce((sum, [field, weight]) => {
-        const raw = Number(grade[field]);
-        const contribution = raw > weight ? (raw / 100) * weight : raw;
+      const totalContrib = filled.reduce((sum, { field, weight }) => {
+        const raw = Number(getGradeComponentScore(grade, field));
+        const contribution = weight > 0 && raw > weight ? (raw / 100) * weight : raw;
         return sum + contribution;
       }, 0);
-      const filledWeightSum = filled.reduce((s, [, w]) => s + w, 0);
+      const filledWeightSum = filled.reduce((s, { weight }) => s + weight, 0);
       const percentage = filledWeightSum > 0
         ? Number(((totalContrib / filledWeightSum) * 100).toFixed(2))
         : null;
       return { total: Number(totalContrib.toFixed(2)), percentage };
     };
 
-    const selectedSemId = req.query.semesterId;
     const grades = await prisma.grade.findMany({
       where: {
         studentId: student.id,
         academicYearId: selectedYear.id,
-        ...(selectedSemId ? { semesterId: selectedSemId } : {})
+        ...(semester?.id ? { semesterId: semester.id } : (selectedSemId ? { semesterId: selectedSemId } : {}))
       },
       include: {
         class: { select: { id: true, name: true, subject: true } },
@@ -1082,13 +1198,14 @@ const getStudentSubjectSummaries = async (req, res) => {
     const subjectMap = new Map();
 
     grades.forEach((grade) => {
-      const subjectKey = resolveGradeSubjectKey(grade);
       const subjectName = resolveGradeSubjectName(grade);
+      const normKey = subjectName.trim().toLowerCase();
+      const subjectKey = resolveGradeSubjectKey(grade);
       const { total, percentage } = recalcFromGrade(grade);
-      const existing = subjectMap.get(subjectKey);
+      const existing = subjectMap.get(normKey);
 
       if (!existing) {
-        subjectMap.set(subjectKey, {
+        subjectMap.set(normKey, {
           subjectKey,
           subjectId: grade.subjectId || grade.subjectRef?.id || null,
           subjectName,
@@ -1114,6 +1231,29 @@ const getStudentSubjectSummaries = async (req, res) => {
         existing.courseCode = resolveGradeCourseCode(grade) || existing.courseCode;
         existing.assessmentsCount = buildAssessmentRowsFromGrade(grade, gradingStructure).length;
         existing.updatedAt = candidateUpdatedAt;
+      }
+    });
+
+    const enrolledSubjects = await resolveEnrolledSubjectsForStudent(student, selectedYear.id);
+    enrolledSubjects.forEach((sub) => {
+      const normKey = sub.subjectName.trim().toLowerCase();
+      if (!subjectMap.has(normKey)) {
+        subjectMap.set(normKey, {
+          subjectKey: sub.subjectKey,
+          subjectId: sub.subjectId,
+          subjectName: sub.subjectName,
+          courseCode: 'General',
+          classId: sub.classId,
+          className: sub.className,
+          latestTotalMarks: null,
+          latestPercentage: null,
+          assessmentsCount: 0,
+          recordsCount: 0,
+          updatedAt: null,
+        });
+      } else {
+        const existing = subjectMap.get(normKey);
+        if (!existing.subjectId && sub.subjectId) existing.subjectId = sub.subjectId;
       }
     });
 
@@ -1143,7 +1283,8 @@ const getStudentSubjectResults = async (req, res) => {
       return res.status(resolved.error.status).json({ message: resolved.error.message });
     }
     const { student } = resolved;
-    const selectedYear = await getActiveAcademicYear({ selectedAcademicYear: req.selectedAcademicYear });
+    const selectedSemId = req.query.semesterId || null;
+    const { selectedYear, semester } = await resolveStudentGradeYearAndSemester(req, student, selectedSemId);
     if (!selectedYear) return res.status(404).json({ message: 'No active academic year found.' });
 
     // Fetch active grading weights for the student's branch (falling back to school-wide default)
@@ -1153,7 +1294,11 @@ const getStudentSubjectResults = async (req, res) => {
     })) || { quizWeight: 10, assignmentWeight: 20, midtermWeight: 30, finalWeight: 40 };
 
     const grades = await prisma.grade.findMany({
-      where: { studentId: student.id, academicYearId: selectedYear.id },
+      where: {
+        studentId: student.id,
+        academicYearId: selectedYear.id,
+        ...(semester?.id ? { semesterId: semester.id } : (selectedSemId ? { semesterId: selectedSemId } : {})),
+      },
       include: {
         class: { select: { id: true, name: true, subject: true } },
         subjectRef: { select: { id: true, name: true } }
@@ -1164,30 +1309,58 @@ const getStudentSubjectResults = async (req, res) => {
     const subjectGrades = grades.filter((grade) => {
       const gradeKey = resolveGradeSubjectKey(grade);
       const gradeName = resolveGradeSubjectName(grade);
-      return gradeKey === decodedSubjectKey || gradeName === decodedSubjectKey;
+      return (
+        gradeKey === decodedSubjectKey ||
+        gradeName.toLowerCase() === decodedSubjectKey.toLowerCase()
+      );
     });
 
     if (!subjectGrades.length) {
-      return res.status(404).json({ message: 'No results found for this subject.' });
+      const enrolledSubjects = await resolveEnrolledSubjectsForStudent(student, selectedYear.id);
+      const matchedEnrolled = enrolledSubjects.find(
+        (sub) =>
+          sub.subjectKey === decodedSubjectKey ||
+          sub.subjectId === decodedSubjectKey ||
+          sub.subjectName.toLowerCase() === decodedSubjectKey.toLowerCase(),
+      );
+      if (!matchedEnrolled) {
+        return res.status(404).json({ message: 'No results found for this subject.' });
+      }
+
+      const emptyAssessments = buildAssessmentRowsFromGrade({ id: `empty-${matchedEnrolled.subjectKey}`, componentScores: {} }, gradingStructure);
+      return res.status(200).json({
+        subject: {
+          subjectKey: matchedEnrolled.subjectKey,
+          subjectId: matchedEnrolled.subjectId,
+          name: matchedEnrolled.subjectName,
+          courseCode: 'General',
+          classId: matchedEnrolled.classId,
+          className: matchedEnrolled.className,
+        },
+        assessments: emptyAssessments,
+        summary: {
+          totalMarks: null,
+          maxTotal: null,
+          percentage: null,
+          assessmentsCount: 0,
+          recordsCount: 0,
+          updatedAt: null,
+        },
+      });
     }
 
     const latestGrade = subjectGrades[0];
     const assessments = buildAssessmentRowsFromGrade(latestGrade, gradingStructure);
 
-    // Total and percentage — only count filled components
-    const componentDefs = [
-      ['quiz', gradingStructure.quizWeight],
-      ['assignment', gradingStructure.assignmentWeight],
-      ['midterm', gradingStructure.midtermWeight],
-      ['final', gradingStructure.finalWeight],
-    ];
-    const filledComponents = componentDefs.filter(([field]) => getGradeComponentScore(latestGrade, field) !== null);
-    const totalMarks = filledComponents.reduce((sum, [field, weight]) => {
+    // Total and percentage — supports dynamic componentScores + legacy columns
+    const componentDefs = resolveGradingComponentDefs(gradingStructure);
+    const filledComponents = componentDefs.filter(({ field }) => getGradeComponentScore(latestGrade, field) !== null);
+    const totalMarks = filledComponents.reduce((sum, { field, weight }) => {
       const raw = Number(getGradeComponentScore(latestGrade, field));
-      const contribution = raw > weight ? (raw / 100) * weight : raw;
+      const contribution = weight > 0 && raw > weight ? (raw / 100) * weight : raw;
       return sum + contribution;
     }, 0);
-    const filledWeightSum = filledComponents.reduce((s, [, w]) => s + w, 0);
+    const filledWeightSum = filledComponents.reduce((s, { weight }) => s + weight, 0);
     const percentage = filledWeightSum > 0 ? Number(((totalMarks / filledWeightSum) * 100).toFixed(2)) : null;
     const latestTotalMarks = filledComponents.length > 0 ? Number(totalMarks.toFixed(2)) : null;
     const maxTotal = filledWeightSum > 0 ? filledWeightSum : 100;

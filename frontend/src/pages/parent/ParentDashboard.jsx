@@ -137,7 +137,9 @@ export default function ParentDashboard() {
                 {grades.slice(0, 5).map((g) => (
                   <div key={g._id} className="flex items-center justify-between py-3">
                     <span className="text-xs font-bold text-[#203e4f]">{g.subject}</span>
-                    <span className="text-xs font-extrabold text-[#3b6b82]">{Number(g.percentage).toFixed(0)}%</span>
+                    <span className="text-xs font-extrabold text-[#3b6b82]">
+                      {g.percentage != null && Number(g.percentage) > 0 ? `${Number(g.percentage).toFixed(0)}%` : '-'}
+                    </span>
                   </div>
                 ))}
                 {grades.length === 0 && <p className="py-8 text-center text-xs text-[#66889a]">{t('noGrades')}</p>}

@@ -42,12 +42,13 @@ export default function ParentAcademics() {
             <h2 className="mb-4 text-lg font-bold text-slate-900">Subject Performance</h2>
             <div className="space-y-4">
               {grades.map((g) => {
-                const p = Number(g.percentage || 0);
+                const hasScore = g.percentage != null && Number(g.percentage) > 0;
+                const p = hasScore ? Number(g.percentage) : 0;
                 return (
                   <div key={g._id}>
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-semibold text-slate-700">{g.subject}</span>
-                      <span className="font-bold text-slate-900">{p.toFixed(0)}%</span>
+                      <span className="font-bold text-slate-900">{hasScore ? `${p.toFixed(0)}%` : '-'}</span>
                     </div>
                     <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
                       <div className={`h-full rounded-full ${p < 70 ? 'bg-rose-500' : 'bg-slate-900'}`} style={{ width: `${p}%` }} />

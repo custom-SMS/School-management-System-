@@ -368,26 +368,54 @@ const getTeacherTimetable = async (req, res) => {
 };
 
 // Get timetable for logged-in Student or Parent
+const resolveStudentForTimetable = async (req) => {
+  if (req.user.role === 'Student') {
+    const student = await prisma.student.findUnique({
+      where: { userId: req.user._id },
+      select: { id: true, branchId: true }
+    });
+    if (!student) return { error: { status: 404, message: 'Student profile not found.' } };
+    return { studentId: student.id, studentBranchId: student.branchId || null };
+  }
+
+  if (req.user.role === 'Parent') {
+    const { childStudentId } = req.query; // If parent, they must specify child ID
+    if (!childStudentId) {
+      return { error: { status: 400, message: 'childStudentId query parameter is required for parents.' } };
+    }
+    const parent = await prisma.parent.findUnique({
+      where: { userId: req.user._id },
+      include: { children: { select: { id: true } } }
+    });
+    if (!parent) {
+      return { error: { status: 404, message: 'Parent profile not found.' } };
+    }
+    const isLinked = parent.children.some((child) => child.id === childStudentId);
+    if (!isLinked) {
+      return { error: { status: 403, message: 'You are not authorized to view this student.' } };
+    }
+    const student = await prisma.student.findUnique({
+      where: { id: childStudentId },
+      select: { id: true, branchId: true }
+    });
+    if (!student) return { error: { status: 404, message: 'Student profile not found.' } };
+    return { studentId: student.id, studentBranchId: student.branchId || null };
+  }
+
+  return { error: { status: 403, message: 'Access denied.' } };
+};
+
 const getStudentTimetable = async (req, res) => {
   try {
-    let studentId = null;
-
-    if (req.user.role === 'Student') {
-      const student = await prisma.student.findUnique({
-        where: { userId: req.user._id }
-      });
-      if (!student) return res.status(404).json({ message: 'Student profile not found.' });
-      studentId = student.id;
-    } else if (req.user.role === 'Parent') {
-      const { childStudentId } = req.query; // If parent, they must specify child ID
-      if (!childStudentId) {
-        return res.status(400).json({ message: 'childStudentId query parameter is required for parents.' });
-      }
-      studentId = childStudentId;
+    const resolved = await resolveStudentForTimetable(req);
+    if (resolved.error) {
+      return res.status(resolved.error.status).json({ message: resolved.error.message });
     }
+    const { studentId, studentBranchId } = resolved;
 
     const activeYear = await getActiveAcademicYear({
-      selectedAcademicYear: req.selectedAcademicYear
+      branchId: studentBranchId,
+      selectedAcademicYear: studentBranchId ? null : req.selectedAcademicYear
     });
     if (!activeYear) {
       return res.status(404).json({ message: 'No active academic year found.' });
@@ -427,6 +455,7 @@ const getStudentTimetable = async (req, res) => {
       const matchingClasses = await prisma.class.findMany({
         where: {
           academicYearId: activeYear.id,
+          ...(studentBranchId ? { branchId: studentBranchId } : {}),
           OR: [
             { grade: enrollment.grade },
             { name: enrollment.grade },

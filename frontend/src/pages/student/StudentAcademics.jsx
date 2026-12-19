@@ -176,7 +176,12 @@ export default function StudentAcademics() {
                     <p className="py-8 text-center text-sm text-slate-400">{t('noEnrolledSubjects')}</p>
                   ) : (
                     subjectList.map((sub) => (
-                      <Link key={sub.id} to={`/student/academics/${encodeURIComponent(String(sub.id))}`} className="block rounded-xl border border-slate-100 p-4 hover:bg-slate-50">
+                      <Link
+                        key={sub.id}
+                        to={`/student/academics/${encodeURIComponent(String(sub.id))}${selectedSemId ? `?semesterId=${encodeURIComponent(selectedSemId)}` : ''}`}
+                        state={{ subjectName: sub.name, courseCode: sub.courseCode }}
+                        className="block rounded-xl border border-slate-100 p-4 hover:bg-slate-50"
+                      >
                         <div className="flex items-center justify-between">
                           <div className="min-w-0">
                             <div className="font-bold text-slate-900">{sub.name}</div>

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, useContext, useMemo } from 'react';
+import { useCallback, useEffect, useState, useMemo } from 'react';
 
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, useLocation, Link } from 'react-router-dom';
 
 import axios from '../../api/axios';
 
@@ -8,7 +8,7 @@ import StudentLayout from '../../components/StudentLayout';
 
 import { toast } from 'react-toastify';
 
-import { useAuth } from '../../hooks/useAuth';
+import { useBranch } from '../../hooks/useBranch';
 
 
 
@@ -20,7 +20,13 @@ export default function SubjectResultDetails() {
 
   const { subjectKey } = useParams();
 
-  const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+
+  const { state: routeState } = useLocation();
+
+  const { activeSemester } = useBranch();
+
+  const semesterId = searchParams.get('semesterId') || activeSemester?.id || '';
 
   const [data, setData] = useState(null);
 
@@ -40,10 +46,6 @@ export default function SubjectResultDetails() {
     [gradingConfig]
   );
 
-  const [studentClasses, setStudentClasses] = useState([]);
-
-
-
   // Fetch grading structure to get correct max values
 
   useEffect(() => {
@@ -52,59 +54,7 @@ export default function SubjectResultDetails() {
 
   }, []);
 
-
-
-  // Fetch student's classes to get classId for each subject
-
-  useEffect(() => {
-
-    if (!user?._id) return;
-
-    // Use the stats endpoint which already includes student classes data
-
-    axios.get('/stats/student/me')
-
-      .then((r) => {
-
-        const student = r.data?.profile;
-
-        // Extract classes from the profile or grades
-
-        const classes = [];
-
-        const grades = r.data?.grades || [];
-
-        grades.forEach((g) => {
-
-          if (g.classRef && !classes.find(c => c._id === g.classRef._id)) {
-
-            classes.push({
-
-              _id: g.classRef._id,
-
-              name: g.classRef.name,
-
-              subject: g.subject,
-
-              courseCode: g.subjectRef?.code,
-
-            });
-
-          }
-
-        });
-
-        setStudentClasses(classes);
-
-      })
-
-      .catch(() => {});
-
-  }, [user?._id]);
-
-
-
-  const load = useCallback(() => {
+  const load = useCallback(({ showToast = false } = {}) => {
 
     if (!subjectKey) return;
 
@@ -112,177 +62,55 @@ export default function SubjectResultDetails() {
 
     setError(false);
 
+    const semQuery = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : '';
 
+    axios.get(`/students/me/subjects/${encodeURIComponent(subjectKey)}/results${semQuery}`)
 
-    // Find the class that matches the subjectKey
+      .then((r) => {
 
-    const [classId, ...subjectParts] = subjectKey.split('-');
+        setData(r.data);
 
-    const subject = subjectParts.join('-');
+        setLoading(false);
 
-    const matchingClass = studentClasses.find((c) => 
+        if (showToast) toast.success('Grades refreshed successfully');
 
-      (c.subject === subject || c._id === classId || c.name === subject)
+      })
 
-    );
+      .catch(() => {
 
-    
+        // Fallback to stats endpoint if /me/subjects/:subjectKey/results is unavailable
 
-    if (matchingClass) {
+        axios.get(`/stats/student/me${semQuery}`)
 
-      // Fetch from classroom grades endpoint for real-time data
+          .then((r) => {
 
-      axios.get(`/classroom/grades/${matchingClass._id}/${encodeURIComponent(matchingClass.subject)}`)
+            const grades = r.data?.grades || [];
 
-        .then((r) => {
+            const decoded = decodeURIComponent(subjectKey);
 
-          // Find the current student's grades from the class data
+            const subjectGrades = grades.filter((g) => {
 
-          const studentGrade = (r.data || []).find((g) => 
+              const id = String(g.subjectId || g.subject || g.subjectRef?.id || g._id || g.id || '');
 
-            (g.student?._id || g.student) === user.studentId || 
+              const name = String(g.subject || g.subjectRef?.name || '');
 
-            (g.student?.user?._id || g.student?.user?.id) === user._id
-
-          );
-
-          
-
-          if (studentGrade) {
-
-            // Transform classroom grades data to match expected format
-
-            const components = dynamicComponents;
-
-            
-
-            const assessments = components.map((c) => {
-
-              const value = studentGrade.marks?.[c.field];
-
-              const max = c.weight;
-
-              return {
-
-                id: c.field,
-
-                name: c.label,
-
-                score: value,
-
-                max: max,
-
-                percentage: max > 0 ? (Number(value) / max) * 100 : Number(value) || 0,
-
-                date: new Date().toISOString(),
-
-              };
+              return id === decoded || name === decoded;
 
             });
 
-            
+            if (subjectGrades.length > 0) {
 
-            // Calculate total using weighted average (same logic as teacher's Gradebook)
+              const primary = subjectGrades[0];
 
-            const totalMarks = components.reduce((sum, c) => {
+              const components = dynamicComponents;
 
-              const raw = Number(studentGrade.marks?.[c.field]) || 0;
+              const assessments = components.map((c) => {
 
-              const weight = Number(c.weight);
+                const rawVal = primary.marks?.[c.field];
 
-              if (weight === 0) return sum;
+                const max = c.weight;
 
-              const contribution = raw > weight ? (raw / 100) * weight : raw;
-
-              return sum + contribution;
-
-            }, 0);
-
-            const percentage = totalMarks;
-
-            
-
-            setData({
-
-              subject: {
-
-                name: matchingClass.subject,
-
-                courseCode: matchingClass.courseCode,
-
-                className: matchingClass.name,
-
-              },
-
-              assessments,
-
-              summary: {
-
-                totalMarks,
-
-                percentage,
-
-                maxTotal: 100,
-
-                assessmentsCount: assessments.length,
-
-                updatedAt: new Date().toISOString(),
-
-              }
-
-            });
-
-            setLoading(false);
-
-            if (refreshing) toast.success('Grades refreshed successfully');
-
-          } else {
-
-            // Student not found in class grades, fallback to stats
-
-            throw new Error('Student not found in class grades');
-
-          }
-
-        })
-
-        .catch(() => {
-
-          // Fallback to stats endpoint if classroom grades fails
-
-          axios.get('/stats/student/me')
-
-            .then((r) => {
-
-              const grades = r.data?.grades || [];
-
-              const subjectGrades = grades.filter((g) => {
-
-                const decoded = decodeURIComponent(subjectKey);
-
-                const id = String(g.subjectId || g.subject || g.subjectRef?.id || g._id || g.id || '');
-
-                const name = String(g.subject || g.subjectRef?.name || '');
-
-                return id === decoded || name === decoded;
-
-              });
-
-              
-
-              if (subjectGrades.length > 0) {
-
-                const primary = subjectGrades[0];
-
-                const components = dynamicComponents;
-
-                
-
-                const assessments = components.map((c) => {
-
-                  const value = primary.marks?.[c.field];
-
-                  const max = c.weight;
+                if (rawVal === null || rawVal === undefined || rawVal === '' || Number(rawVal) === 0) {
 
                   return {
 
@@ -290,227 +118,116 @@ export default function SubjectResultDetails() {
 
                     name: c.label,
 
-                    score: value,
+                    score: null,
 
-                    max: max,
+                    max,
 
-                    percentage: max > 0 ? (Number(value) / max) * 100 : Number(value) || 0,
+                    percentage: null,
 
                     date: primary.updatedAt || primary.createdAt,
 
                   };
 
-                });
+                }
 
-                
+                const numVal = Number(rawVal);
 
-                // Calculate total using weighted average (same logic as teacher's Gradebook)
+                return {
 
-                const totalMarks = components.reduce((sum, c) => {
+                  id: c.field,
 
-                  const raw = Number(primary.marks?.[c.field]) || 0;
+                  name: c.label,
 
-                  const weight = Number(c.weight);
+                  score: numVal,
 
-                  if (weight === 0) return sum;
+                  max,
 
-                  const contribution = raw > weight ? (raw / 100) * weight : raw;
+                  percentage: max > 0 ? (numVal / max) * 100 : numVal || 0,
 
-                  return sum + contribution;
+                  date: primary.updatedAt || primary.createdAt,
 
-                }, 0);
+                };
 
-                const percentage = totalMarks;
+              });
 
-                
+              const filled = components.filter((c) => {
+                const v = primary.marks?.[c.field];
+                return v !== null && v !== undefined && v !== '' && Number(v) !== 0;
+              });
 
-                setData({
+              const totalMarks = filled.reduce((sum, c) => {
 
-                  subject: {
+                const raw = Number(primary.marks?.[c.field]) || 0;
 
-                    name: primary.subject || primary.subjectRef?.name,
+                const weight = Number(c.weight);
 
-                    courseCode: primary.subjectRef?.code,
+                if (weight === 0) return sum;
 
-                    className: primary.class?.name,
+                const contribution = raw > weight ? (raw / 100) * weight : raw;
 
-                  },
+                return sum + contribution;
 
-                  assessments,
+              }, 0);
 
-                  summary: {
+              const filledWeightSum = filled.reduce((s, c) => s + Number(c.weight || 0), 0);
 
-                    totalMarks,
+              const computedPercentage = filledWeightSum > 0 ? (totalMarks / filledWeightSum) * 100 : null;
 
-                    percentage,
+              setData({
 
-                    maxTotal: 100,
+                subject: {
 
-                    assessmentsCount: assessments.length,
+                  name: primary.subject || primary.subjectRef?.name,
 
-                    updatedAt: primary.updatedAt,
+                  courseCode: primary.subjectRef?.code,
 
-                  }
+                  className: primary.class?.name || primary.classRef?.name,
 
-                });
+                },
 
-              } else {
+                assessments,
 
-                setData({ subject: { name: subject }, assessments: [], summary: {} });
+                summary: {
 
-              }
+                  totalMarks: filled.length > 0 ? totalMarks : null,
 
-              setLoading(false);
+                  percentage: computedPercentage,
 
-            })
+                  maxTotal: filledWeightSum > 0 ? filledWeightSum : 100,
 
-            .catch(() => {
+                  assessmentsCount: filled.length,
 
-              setError(true);
+                  updatedAt: primary.updatedAt,
 
-              setLoading(false);
+                },
 
-              toast.error('Failed to load grades');
+              });
 
-            });
+            } else {
 
-        })
+              setData({ subject: { name: decoded }, assessments: [], summary: {} });
 
-        .finally(() => setRefreshing(false));
+            }
 
-    } else {
+            setLoading(false);
 
-      // Fallback to stats endpoint if no matching class found
+          })
 
-      axios.get('/stats/student/me')
+          .catch(() => {
 
-        .then((r) => {
+            setError(true);
 
-          const grades = r.data?.grades || [];
+            setLoading(false);
 
-          const subjectGrades = grades.filter((g) => {
-
-            const decoded = decodeURIComponent(subjectKey);
-
-            const id = String(g.subjectId || g.subject || g.subjectRef?.id || g._id || g.id || '');
-
-            const name = String(g.subject || g.subjectRef?.name || '');
-
-            return id === decoded || name === decoded;
+            toast.error('Failed to load grades');
 
           });
 
-          
+      })
 
-          if (subjectGrades.length > 0) {
+      .finally(() => setRefreshing(false));
 
-            const primary = subjectGrades[0];
-
-             const components = dynamicComponents;
-
-            
-
-            const assessments = components.map((c) => {
-
-              const value = primary.marks?.[c.field];
-
-              const max = c.weight;
-
-              return {
-
-                id: c.field,
-
-                name: c.label,
-
-                score: value,
-
-                max: max,
-
-                percentage: max > 0 ? (Number(value) / max) * 100 : Number(value) || 0,
-
-                date: primary.updatedAt || primary.createdAt,
-
-              };
-
-            });
-
-            
-
-            // Calculate total using weighted average (same logic as teacher's Gradebook)
-
-            const totalMarks = components.reduce((sum, c) => {
-
-              const raw = Number(primary.marks?.[c.field]) || 0;
-
-              const weight = Number(c.weight);
-
-              if (weight === 0) return sum;
-
-              const contribution = raw > weight ? (raw / 100) * weight : raw;
-
-              return sum + contribution;
-
-            }, 0);
-
-            const percentage = totalMarks;
-
-            
-
-            setData({
-
-              subject: {
-
-                name: primary.subject || primary.subjectRef?.name,
-
-                courseCode: primary.subjectRef?.code,
-
-                className: primary.class?.name,
-
-              },
-
-              assessments,
-
-              summary: {
-
-                totalMarks,
-
-                percentage,
-
-                maxTotal: 100,
-
-                assessmentsCount: assessments.length,
-
-                updatedAt: primary.updatedAt,
-
-              }
-
-            });
-
-          } else {
-
-            setData({ subject: { name: subject }, assessments: [], summary: {} });
-
-          }
-
-          setLoading(false);
-
-        })
-
-        .catch(() => {
-
-          setError(true);
-
-          setLoading(false);
-
-          toast.error('Failed to load grades');
-
-        })
-
-        .finally(() => setRefreshing(false));
-
-    }
-
-  }, [subjectKey, studentClasses, gradingConfig, user?.studentId, user?._id, refreshing]);
+  }, [subjectKey, semesterId, dynamicComponents]);
 
 
 
@@ -554,23 +271,55 @@ export default function SubjectResultDetails() {
 
     <StudentLayout searchPlaceholder="Search records...">
 
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex items-center justify-between gap-4">
 
-        <div>
+        <div className="flex items-center gap-3">
 
-          <h1 className="text-3xl font-black tracking-tight text-slate-900">
+          <Link
 
-            {subject.name || decodeURIComponent(subjectKey || 'Subject')}
+            to="/student/academics"
 
-          </h1>
+            aria-label="Back to Subjects"
 
-          <p className="text-sm text-slate-500">
+            title="Back to Subjects"
 
-            Course Code: {subject.courseCode || '—'}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-xs transition hover:bg-slate-50 hover:text-slate-900"
 
-            {subject.className ? ` · ${subject.className}` : ''}
+          >
 
-          </p>
+            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+
+              <path d="M19 12H5" />
+
+              <path d="M12 19l-7-7 7-7" />
+
+            </svg>
+
+          </Link>
+
+          <div>
+
+            <h1 className="text-3xl font-black tracking-tight text-slate-900">
+
+              {(() => {
+                if (subject.name) return subject.name;
+                if (routeState?.subjectName) return routeState.subjectName;
+                const decoded = decodeURIComponent(subjectKey || '');
+                const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded);
+                return isUuid ? (loading ? 'Loading…' : 'Subject') : (decoded || 'Subject');
+              })()}
+
+            </h1>
+
+            <p className="text-sm text-slate-500">
+
+              Course Code: {subject.courseCode || routeState?.courseCode || '—'}
+
+              {subject.className ? ` · ${subject.className}` : ''}
+
+            </p>
+
+          </div>
 
         </div>
 
@@ -578,7 +327,7 @@ export default function SubjectResultDetails() {
 
           <button
 
-            onClick={() => setRefreshing(true)}
+            onClick={() => load({ showToast: true })}
 
             disabled={refreshing}
 
@@ -591,12 +340,6 @@ export default function SubjectResultDetails() {
             {refreshing ? 'Refreshing…' : 'Refresh'}
 
           </button>
-
-          <Link to="/student/academics" className="text-sm font-semibold text-slate-500 hover:text-slate-900">
-
-            Back to Subjects
-
-          </Link>
 
         </div>
 
@@ -668,13 +411,13 @@ export default function SubjectResultDetails() {
 
                         <td className="py-3 pr-4 font-semibold">{r.name}</td>
 
-                        <td className="py-3 pr-4">{r.score != null ? r.score : ''}</td>
+                        <td className="py-3 pr-4">{r.score != null && Number(r.score) !== 0 ? r.score : '-'}</td>
 
-                        <td className="py-3 pr-4">{r.max != null ? r.max : ''}</td>
+                        <td className="py-3 pr-4">{r.max != null ? r.max : '-'}</td>
 
                         <td className="py-3 pr-4">
 
-                          {r.percentage != null ? Number(r.percentage).toFixed(2) + '%' : ''}
+                          {r.percentage != null && r.score != null && Number(r.score) !== 0 ? Number(r.percentage).toFixed(2) + '%' : '-'}
 
                         </td>
 

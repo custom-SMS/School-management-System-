@@ -47,7 +47,7 @@ export default function Gradebook() {
   );
 
   const emptyMarks = useMemo(
-    () => Object.fromEntries(components.map(c => [c.field, 0])),
+    () => Object.fromEntries(components.map(c => [c.field, null])),
     [components],
   );
 
@@ -113,15 +113,20 @@ export default function Gradebook() {
 
 
 
+  const activeSemesterYearId = activeSemester?.academicYearId || activeSemester?.academicYear?.id || undefined;
+
   useEffect(() => {
-    const branchId = selectedClass?.branchId;
+    const params = {};
+    if (selectedClass?.branchId) params.branchId = selectedClass.branchId;
+    if (selectedClass?._id) params.classId = selectedClass._id;
+    if (activeSemesterYearId) params.academicYearId = activeSemesterYearId;
     axios
-      .get('/classroom/grading-structure', branchId ? { params: { branchId } } : undefined)
+      .get('/classroom/grading-structure', Object.keys(params).length ? { params } : undefined)
       .then((r) => {
         if (r.data?.components) setGradingConfig({ components: r.data.components });
       })
       .catch(() => {});
-  }, [selectedClass?.branchId]);
+  }, [selectedClass?._id, selectedClass?.branchId, activeSemesterYearId]);
 
   useEffect(() => {
     axios
@@ -194,12 +199,20 @@ export default function Gradebook() {
 
 
 
-  const fetchGradesForClass = async (targetClass = selectedClass, signal = { active: true }) => {
+  const fetchGradesForClass = async (
+    targetClass = selectedClass,
+    signal = { active: true },
+    { preserveOnError = false } = {},
+  ) => {
     if (!targetClass) { setRows([]); return; }
-    const semParam = activeSemester?.id ? `?semesterId=${activeSemester.id}` : '';
+    const query = new URLSearchParams();
+    if (activeSemester?.id) query.set('semesterId', activeSemester.id);
+    if (activeSemesterYearId) query.set('academicYearId', activeSemesterYearId);
+    const semParam = query.toString() ? `?${query.toString()}` : '';
+    const subjectName = String(targetClass.subject || '').trim();
     try {
       const r = await axios.get(
-        `/classroom/grades/${targetClass._id}/${encodeURIComponent(targetClass.subject)}${semParam}`,
+        `/classroom/grades/${targetClass._id}/${encodeURIComponent(subjectName)}${semParam}`,
         { headers: { 'x-no-cache': '1' } },
       );
       const map = new Map((r.data || []).map((g) => [g.student?._id || g.student, g]));
@@ -211,10 +224,19 @@ export default function Gradebook() {
 
         const displayMarks = {};
         components.forEach((c) => {
-          const raw = Number(savedMarks[c.field]) || 0;
+          const rawVal = savedMarks[c.field];
+          if (rawVal === null || rawVal === undefined || rawVal === '' || Number(rawVal) === 0) {
+            displayMarks[c.field] = null;
+            return;
+          }
+          const raw = Number(rawVal);
           const weight = Number(c.weight);
+          if (Number.isNaN(raw)) {
+            displayMarks[c.field] = null;
+            return;
+          }
           // Raw scores are stored directly (0..weight); only scale if a legacy percentage (> weight) is returned
-          displayMarks[c.field] = weight === 0 ? 0 : (raw > weight ? (raw / 100) * weight : raw);
+          displayMarks[c.field] = weight === 0 ? null : (raw > weight ? (raw / 100) * weight : raw);
         });
 
         return { student: s, marks: { ...emptyMarks, ...displayMarks }, status };
@@ -223,7 +245,7 @@ export default function Gradebook() {
       if (signal.active) setRows(roster);
     } catch (e) {
       toast.error(e.response?.data?.message || 'Failed to load saved grades.');
-      if (signal.active) {
+      if (signal.active && !preserveOnError) {
         setRows((targetClass.students || []).map((s) => ({ student: s, marks: { ...emptyMarks }, status: 'Draft' })));
       }
     }
@@ -233,7 +255,7 @@ export default function Gradebook() {
     const signal = { active: true };
     fetchGradesForClass(selectedClass, signal);
     return () => { signal.active = false; };
-  }, [selectedClass, components, activeSemester?.id]);
+  }, [selectedClass, components, activeSemester?.id, activeSemesterYearId]);
 
 
 
@@ -247,7 +269,7 @@ export default function Gradebook() {
     if (value === '') {
       setMarkErrors((prev) => ({ ...prev, [`${sid}_${field}`]: false }));
       setRows((cur) =>
-        cur.map((row) => (row.student._id === sid ? { ...row, marks: { ...row.marks, [field]: '' } } : row)),
+        cur.map((row) => (row.student._id === sid ? { ...row, marks: { ...row.marks, [field]: null } } : row)),
       );
       return;
     }
@@ -295,30 +317,34 @@ export default function Gradebook() {
 
   const hasMarkErrors = Object.values(markErrors).some(Boolean);
 
+  const buildGradesPayload = () =>
+    rows.map((r) => {
+      const marks = {};
+      components.forEach((c) => {
+        const raw = r.marks[c.field];
+        marks[c.field] = (raw === '' || raw === null || raw === undefined || Number(raw) === 0) ? null : Number(raw);
+      });
+      return { student: r.student._id, marks };
+    });
+
   const handleSave = async () => {
     if (!selectedClass || !rows.length) return toast.error('Select a class with students first.');
     if (hasMarkErrors) return toast.error('Some marks exceed the allowed maximum. Please fix the highlighted fields before saving.');
     setSaving(true);
 
     try {
-      // Send raw marks directly (backend expects score between 0 and maxScore/weight for each component)
-      const gradesData = rows.map((r) => {
-        const marks = {};
-        components.forEach((c) => {
-          marks[c.field] = Number(r.marks[c.field]) || 0;
-        });
-        return { student: r.student._id, marks };
-      });
+      const gradesData = buildGradesPayload();
 
       await axios.post('/classroom/grades', {
         classId: selectedClass._id,
-        subject: selectedClass.subject,
+        subject: String(selectedClass.subject || '').trim(),
         gradesData,
         semesterId: activeSemester?.id || undefined,
+        academicYearId: activeSemesterYearId,
         publish: false,
       });
 
-      await fetchGradesForClass(selectedClass);
+      await fetchGradesForClass(selectedClass, { active: true }, { preserveOnError: true });
       toast.success('Grades saved as draft.');
     } catch (e) {
       toast.error(e.response?.data?.message || 'Failed to save grades');
@@ -344,24 +370,18 @@ export default function Gradebook() {
     setPublishing(true);
 
     try {
-      // Send raw marks directly (backend expects score between 0 and maxScore/weight for each component)
-      const gradesData = rows.map((r) => {
-        const marks = {};
-        components.forEach((c) => {
-          marks[c.field] = Number(r.marks[c.field]) || 0;
-        });
-        return { student: r.student._id, marks };
-      });
+      const gradesData = buildGradesPayload();
 
       await axios.post('/classroom/grades', {
         classId: selectedClass._id,
-        subject: selectedClass.subject,
+        subject: String(selectedClass.subject || '').trim(),
         gradesData,
         semesterId: activeSemester?.id || undefined,
+        academicYearId: activeSemesterYearId,
         submitToHomeroom: true,
       });
 
-      await fetchGradesForClass(selectedClass);
+      await fetchGradesForClass(selectedClass, { active: true }, { preserveOnError: true });
       toast.success('Grades submitted to homeroom teacher for review.');
 
     } catch (e) {
@@ -398,10 +418,10 @@ export default function Gradebook() {
     try {
       const res = await axios.post('/classroom/grades/recall', {
         classId: selectedClass._id,
-        subject: selectedClass.subject,
+        subject: String(selectedClass.subject || '').trim(),
         semesterId: activeSemester?.id || undefined,
       });
-      await fetchGradesForClass(selectedClass);
+      await fetchGradesForClass(selectedClass, { active: true }, { preserveOnError: true });
       toast.success(res.data?.message || 'Grades recalled back to Draft for editing.');
     } catch (e) {
       toast.error(e.response?.data?.message || 'Failed to recall grades');
@@ -618,7 +638,9 @@ export default function Gradebook() {
 
                                 type="number" min="0"
 
-                                value={row.marks[c.field] === 0 ? '' : (row.marks[c.field] || '')}
+                                value={row.marks[c.field] === null || row.marks[c.field] === undefined || row.marks[c.field] === 0 ? '' : row.marks[c.field]}
+
+                                placeholder="-"
 
                                 onChange={(e) => handleChange(row.student._id, c.field, e.target.value)}
                                 disabled={isLocked}

@@ -147,6 +147,8 @@ const translations = {
     clickViewResults: 'Click to view detailed results',
     viewSubject: 'View',
     thisWeeksClasses: "This Week's Classes",
+    timetable: 'Timetable',
+    time: 'Time',
     noTimetable: 'No timetable published yet.',
     room: 'Room',
 
@@ -417,6 +419,8 @@ const translations = {
     clickViewResults: 'ዝርዝር ውጤቶችን ለማየት ጠቅ ያድርጉ',
     viewSubject: 'ተመልከት',
     thisWeeksClasses: 'የዚህ ሳምንት ክፍሎች',
+    timetable: 'የትምህርት ሰሌዳ',
+    time: 'ሰዓት',
     noTimetable: 'ምንም የሰዓት ሰሌዳ አልተለቀቀም።',
     room: 'ክፍል ቁጥር',
 
@@ -687,6 +691,8 @@ const translations = {
     clickViewResults: 'Bu\'aa guutuuf cuqaasi',
     viewSubject: 'Ilaali',
     thisWeeksClasses: 'Kutaalee Torban Kanaa',
+    timetable: 'Sagantaa Barnootaa',
+    time: 'Sa’aatii',
     noTimetable: 'Karoora yeroo hin maxxansamne.',
     room: 'Kutaa',
 
