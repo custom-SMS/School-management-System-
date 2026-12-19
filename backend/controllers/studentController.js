@@ -8,7 +8,7 @@ const { getAdminBranchScope, hasAdminBranchAccess } = require('../utils/branchAu
 const { createActivationToken, buildActivationUrl } = require('../utils/activationToken');
 const { sendSafeError } = require('../utils/errorHandler');
 const { bumpUserSessionVersion } = require('../utils/sessionRevocation');
-const { resolveGradingStructure } = require('../utils/gradingStructure');
+const { resolveGradingStructure, isGradeComplete } = require('../utils/gradingStructure');
 
 const resolveGradeSubjectName = (grade) => {
   if (!grade) return 'Subject';
@@ -1202,6 +1202,7 @@ const getStudentSubjectSummaries = async (req, res) => {
       const normKey = subjectName.trim().toLowerCase();
       const subjectKey = resolveGradeSubjectKey(grade);
       const { total, percentage } = recalcFromGrade(grade);
+      const allAssessmentsGraded = isGradeComplete(grade, gradingStructure);
       const existing = subjectMap.get(normKey);
 
       if (!existing) {
@@ -1214,6 +1215,7 @@ const getStudentSubjectSummaries = async (req, res) => {
           className: grade.class?.name || null,
           latestTotalMarks: total,
           latestPercentage: percentage,
+          allAssessmentsGraded,
           assessmentsCount: buildAssessmentRowsFromGrade(grade, gradingStructure).length,
           recordsCount: 1,
           updatedAt: grade.updatedAt || grade.createdAt,
@@ -1226,6 +1228,7 @@ const getStudentSubjectSummaries = async (req, res) => {
       if (new Date(candidateUpdatedAt) > new Date(existing.updatedAt)) {
         existing.latestTotalMarks = total;
         existing.latestPercentage = percentage;
+        existing.allAssessmentsGraded = allAssessmentsGraded;
         existing.classId = grade.classId || grade.class?.id || existing.classId;
         existing.className = grade.class?.name || existing.className;
         existing.courseCode = resolveGradeCourseCode(grade) || existing.courseCode;
@@ -1247,6 +1250,7 @@ const getStudentSubjectSummaries = async (req, res) => {
           className: sub.className,
           latestTotalMarks: null,
           latestPercentage: null,
+          allAssessmentsGraded: false,
           assessmentsCount: 0,
           recordsCount: 0,
           updatedAt: null,

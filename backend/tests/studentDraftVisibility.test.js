@@ -250,6 +250,32 @@ describe('Student & Parent Draft Mark Visibility (Dynamic Components & Branch Ye
     expect(parentStatsRes.body.children).toHaveLength(1);
     expect(parentStatsRes.body.children[0].grades[0].marks).toEqual(expectedPortalMarks);
     expect(parentStatsRes.body.children[0].grades[0].percentage).toBe(10);
+    expect(parentStatsRes.body.children[0].grades[0].isComplete).toBe(false);
+    expect(parentStatsRes.body.children[0].allAssessmentsComplete).toBe(false);
+
+    // When every assessment component across all assigned subjects has been graded,
+    // isComplete and allAssessmentsComplete become true.
+    prisma.grade.findMany.mockResolvedValue([
+      {
+        ...draftGradeRecord,
+        componentScores: {
+          Test1: 12,
+          Midterm_1: 24,
+          'Class participation, exercisebook': 13,
+          Final: 35,
+        },
+        total: 84,
+        percentage: 84,
+      },
+    ]);
+
+    const completedParentRes = await request(app)
+      .get('/api/stats/parent/me')
+      .set('Cookie', [parentCookie]);
+
+    expect(completedParentRes.statusCode).toBe(200);
+    expect(completedParentRes.body.children[0].grades[0].isComplete).toBe(true);
+    expect(completedParentRes.body.children[0].allAssessmentsComplete).toBe(true);
   });
 
   it('returns null score and percentage for unfilled components instead of 0', async () => {

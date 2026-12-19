@@ -1,14 +1,11 @@
 import ParentLayout from '../../components/ParentLayout';
 import { useParentChildren } from '../../hooks/useParentChildren';
-
-
+import { summarizeChildGrades } from '../../utils/gradeCompleteness';
 
 export default function ParentAcademics() {
   const { children, childId, setChildId, selectedChild, loading, error } = useParentChildren();
-  const grades = selectedChild?.grades || [];
-  const assignedCount = selectedChild?.assignedSubjectsCount || selectedChild?.subjects?.length || grades.length;
-  const allComplete = grades.length > 0 && grades.length >= assignedCount && grades.every(g => g.percentage != null && Number.isFinite(Number(g.percentage)));
-  const avg = allComplete ? (grades.reduce((s, g) => s + Number(g.percentage || 0), 0) / grades.length).toFixed(1) : 'Incomplete';
+  const { grades, assignedCount, completedCount, avgExact } = summarizeChildGrades(selectedChild);
+  const avg = avgExact != null ? avgExact.toFixed(1) : 'Incomplete';
   const name = selectedChild?.profile?.user?.name || 'Child';
 
   return (
@@ -33,8 +30,8 @@ export default function ParentAcademics() {
               <div className="mt-1 text-3xl font-black text-slate-900">{avg}{avg !== 'Incomplete' ? '%' : ''}</div>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="text-xs font-semibold uppercase text-slate-400">Subjects Graded</div>
-              <div className="mt-1 text-3xl font-black text-slate-900">{grades.length}</div>
+              <div className="text-xs font-semibold uppercase text-slate-400">Subjects Completed</div>
+              <div className="mt-1 text-3xl font-black text-slate-900">{assignedCount ? `${completedCount}/${assignedCount}` : completedCount}</div>
             </div>
           </div>
 
