@@ -139,6 +139,44 @@ async function resolveGradingPassMark(prisma, { academicYearId, branchId = null 
   return Number(parsed.passMark || 50);
 }
 
+const isFilledComponentScore = (value) => {
+  if (value === null || value === undefined || value === '') return false;
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0;
+};
+
+/**
+ * Returns true only when every required assessment component for the grade
+ * has a non-empty, positive score (consistent with 0/null treated as ungraded "-").
+ */
+function isGradeComplete(grade, gradingStructure = null) {
+  if (!grade) return false;
+  const componentScores =
+    grade.componentScores && typeof grade.componentScores === 'object' ? grade.componentScores : null;
+  const marks = grade.marks && typeof grade.marks === 'object' ? grade.marks : null;
+
+  const hasFilledField = (field) => {
+    if (componentScores && Object.prototype.hasOwnProperty.call(componentScores, field)) {
+      return isFilledComponentScore(componentScores[field]);
+    }
+    if (marks && Object.prototype.hasOwnProperty.call(marks, field)) {
+      return isFilledComponentScore(marks[field]);
+    }
+    const lower = String(field || '').toLowerCase();
+    return isFilledComponentScore(grade[field] ?? grade[lower]);
+  };
+
+  if (Array.isArray(gradingStructure?.components) && gradingStructure.components.length > 0) {
+    return gradingStructure.components.every((c) => hasFilledField(c.name));
+  }
+
+  if (componentScores && Object.keys(componentScores).length > 0) {
+    return Object.keys(componentScores).every((key) => hasFilledField(key));
+  }
+
+  return ['quiz', 'assignment', 'midterm', 'final'].every((key) => hasFilledField(key));
+}
+
 module.exports = {
   normalizeBranchId,
   canManageAllBranches,
@@ -146,4 +184,5 @@ module.exports = {
   validateTargetBranchAccess,
   resolveGradingStructure,
   resolveGradingPassMark,
+  isGradeComplete,
 };

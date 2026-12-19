@@ -103,7 +103,11 @@ export default function StudentDashboard() {
   const grades = stats?.grades || [];
   const attendanceRate = stats?.attendanceRate ?? 0;
 
-  const allComplete = subjects.length > 0 && subjects.every((s) => s.latestPercentage != null && Number.isFinite(Number(s.latestPercentage)));
+  const allComplete = subjects.length > 0 && subjects.every((s) =>
+    s.allAssessmentsGraded !== undefined
+      ? Boolean(s.allAssessmentsGraded)
+      : (s.latestPercentage != null && Number.isFinite(Number(s.latestPercentage)))
+  );
   const avgPct = allComplete
     ? subjects.reduce((sum, s) => sum + Number(s.latestPercentage), 0) / subjects.length
     : null;

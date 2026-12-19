@@ -55,13 +55,17 @@ export default function StudentAcademics() {
 
   const avgPct = (() => {
     if (subjects.length) {
-      const allGraded = subjects.every((s) => s.latestPercentage != null && Number.isFinite(Number(s.latestPercentage)));
+      const allGraded = subjects.every((s) =>
+        s.allAssessmentsGraded !== undefined
+          ? Boolean(s.allAssessmentsGraded)
+          : (s.latestPercentage != null && Number.isFinite(Number(s.latestPercentage)))
+      );
       if (!allGraded) return null;
       const total = subjects.reduce((sum, s) => sum + Number(s.latestPercentage), 0);
       return total / subjects.length;
     }
     if (!grades.length) return null;
-    const allGraded = grades.every((g) => g.percentage != null && Number.isFinite(Number(g.percentage)));
+    const allGraded = grades.every((g) => g.isComplete !== false && g.percentage != null && Number.isFinite(Number(g.percentage)));
     if (!allGraded) return null;
     const total = grades.reduce((sum, g) => sum + Number(g.percentage), 0);
     return total / grades.length;
