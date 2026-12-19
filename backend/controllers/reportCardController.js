@@ -29,6 +29,38 @@ const canTeacherAccessClass = async (teacherId, classId) => {
   return Boolean(assigned);
 };
 
+const isTeacherHomeroomForStudent = async (teacherProfileId, studentId, academicYearId) => {
+  if (!teacherProfileId || !studentId) return false;
+  const enrollment = await prisma.enrollment.findFirst({
+    where: {
+      studentId,
+      ...(academicYearId ? { academicYearId } : {}),
+    },
+    include: { section: true },
+  });
+  if (enrollment?.section?.homeroomTeacherId === teacherProfileId) {
+    return true;
+  }
+  const studentClassId = enrollment?.section?.classId || null;
+  if (studentClassId) {
+    const klass = await prisma.class.findUnique({
+      where: { id: studentClassId },
+      select: { id: true, teacherId: true },
+    });
+    if (klass && klass.teacherId === teacherProfileId) return true;
+    const assignment = await prisma.teacherAssignment.findFirst({
+      where: {
+        teacherId: teacherProfileId,
+        classId: studentClassId,
+        assignmentType: 'HomeRoomTeacher',
+      },
+      select: { id: true },
+    });
+    if (assignment) return true;
+  }
+  return false;
+};
+
 // ─── Helper: resolve active semesterId from DB ────────────────────────────────
 const resolveActiveSemesterId = async () => {
   const active = await prisma.semester.findFirst({ where: { isActive: true }, select: { id: true } });
@@ -655,6 +687,15 @@ const togglePublishOne = async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Report card belongs to another branch.' });
     }
 
+    if (req.user.role === 'Teacher') {
+      const teacherProfile = await getTeacherProfileByUserId(getActorId(req));
+      if (!teacherProfile) return res.status(404).json({ message: 'Teacher profile not found.' });
+      const isHomeroom = await isTeacherHomeroomForStudent(teacherProfile.id, rc.studentId, rc.academicYearId);
+      if (!isHomeroom) {
+        return res.status(403).json({ message: 'Access denied. You are not the homeroom teacher for this student.' });
+      }
+    }
+
     const updated = await prisma.reportCard.update({
       where: { id },
       data: {
@@ -736,6 +777,15 @@ const updateHomeroomReview = async (req, res) => {
 
     if (!hasAdminBranchAccess(req, rc.student?.branchId)) {
       return res.status(403).json({ message: 'Access denied. Report card belongs to another branch.' });
+    }
+
+    if (req.user.role === 'Teacher') {
+      const teacherProfile = await getTeacherProfileByUserId(getActorId(req));
+      if (!teacherProfile) return res.status(404).json({ message: 'Teacher profile not found.' });
+      const isHomeroom = await isTeacherHomeroomForStudent(teacherProfile.id, rc.studentId, rc.academicYearId);
+      if (!isHomeroom) {
+        return res.status(403).json({ message: 'Access denied. You are not the homeroom teacher for this student.' });
+      }
     }
 
     // Enforce historical access check
@@ -1437,6 +1487,51 @@ const getDynamicReportCard = async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Student does not belong to your branch.' });
     }
 
+    // Enforce caller ownership / assignment scope before returning student report card data
+    const actorId = getActorId(req);
+    if (req.user.role === 'Student') {
+      if (student.userId !== actorId) {
+        return res.status(403).json({ message: 'Access denied. You can only view your own report card.' });
+      }
+    } else if (req.user.role === 'Parent') {
+      const parent = await prisma.parent.findUnique({
+        where: { userId: actorId },
+        select: {
+          id: true,
+          children: { where: { id: studentId }, select: { id: true } },
+        },
+      });
+      if (!parent || !parent.children?.length) {
+        return res.status(403).json({ message: 'Access denied. You can only view report cards for your linked children.' });
+      }
+    } else if (req.user.role === 'Teacher') {
+      const teacherProfile = await getTeacherProfileByUserId(actorId);
+      if (!teacherProfile) {
+        return res.status(404).json({ message: 'Teacher profile not found.' });
+      }
+      const studentEnrollment = student.enrollments?.[0] || null;
+      const candidateClassIds = [
+        ...new Set([
+          studentEnrollment?.section?.classId,
+          ...(student.classes || []).map((c) => c.id),
+        ].filter(Boolean)),
+      ];
+      let authorized = studentEnrollment?.section?.homeroomTeacherId === teacherProfile.id;
+      if (!authorized) {
+        for (const cid of candidateClassIds) {
+          if (await canTeacherAccessClass(teacherProfile.id, cid)) {
+            authorized = true;
+            break;
+          }
+        }
+      }
+      if (!authorized) {
+        return res.status(403).json({ message: 'Access denied. This student is not assigned to your classes.' });
+      }
+    } else if (!['Admin', 'SuperAdmin'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied. Insufficient permissions.' });
+    }
+
     const enrollment = student.enrollments[0] || null;
     const gradeLevel = enrollment?.grade || student.grade || '—';
     const sectionName = enrollment?.section?.name || '—';
@@ -1774,27 +1869,14 @@ const updateDynamicReportCard = async (req, res) => {
 
     // Verify authorized role (Teacher / Admin / SuperAdmin)
     if (req.user.role === 'Teacher') {
+      if (workflowStatus !== undefined || published !== undefined) {
+        return res.status(403).json({ message: 'Access denied. Only an Admin or Super Admin can publish or change report card workflow status.' });
+      }
+
       const teacherProfile = await getTeacherProfileByUserId(getActorId(req));
       if (!teacherProfile) return res.status(404).json({ message: 'Teacher profile not found.' });
 
-      // Verify homeroom assignment for student
-      const enrollment = await prisma.enrollment.findFirst({
-        where: { studentId, academicYearId },
-        include: { section: true }
-      });
-      const studentClassId = enrollment?.section?.classId || null;
-      let authorized = false;
-      if (studentClassId) {
-        const klass = await prisma.class.findUnique({ where: { id: studentClassId } });
-        if (klass && klass.teacherId === teacherProfile.id) authorized = true;
-        if (!authorized && enrollment?.section?.homeroomTeacherId === teacherProfile.id) authorized = true;
-        if (!authorized) {
-          const asgn = await prisma.teacherAssignment.findFirst({
-            where: { teacherId: teacherProfile.id, classId: studentClassId, assignmentType: 'HomeRoomTeacher' }
-          });
-          if (asgn) authorized = true;
-        }
-      }
+      const authorized = await isTeacherHomeroomForStudent(teacherProfile.id, studentId, academicYearId);
       if (!authorized) {
         return res.status(403).json({ message: 'Access denied. Only the homeroom teacher can update report card comments.' });
       }
@@ -1806,6 +1888,7 @@ const updateDynamicReportCard = async (req, res) => {
       select: { id: true }
     });
 
+    const canManagePublish = ['Admin', 'SuperAdmin'].includes(req.user.role);
     const updateData = {};
     if (semester1Comment !== undefined) updateData.semester1Comment = semester1Comment;
     if (semester2Comment !== undefined) updateData.semester2Comment = semester2Comment;
@@ -1814,8 +1897,8 @@ const updateDynamicReportCard = async (req, res) => {
     if (promotionStatus !== undefined) updateData.promotionStatus = promotionStatus;
     if (promotedToClassId !== undefined) updateData.promotedToClassId = promotedToClassId || null;
     if (promotedToGrade !== undefined) updateData.promotedToGrade = promotedToGrade || null;
-    if (workflowStatus !== undefined) updateData.workflowStatus = workflowStatus;
-    if (published !== undefined) updateData.published = Boolean(published);
+    if (canManagePublish && workflowStatus !== undefined) updateData.workflowStatus = workflowStatus;
+    if (canManagePublish && published !== undefined) updateData.published = Boolean(published);
 
     // Separate "safe" fields that are guaranteed in the original schema
     const safeFields = ['conductGrade', 'promotionStatus', 'workflowStatus', 'published', 'homeroomRemarks'];

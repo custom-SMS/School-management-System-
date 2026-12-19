@@ -1,6 +1,28 @@
 const prisma = require('../prisma');
-const { resolveYearFromRequest } = require('../utils/academicYear');
+const { getActiveAcademicYear, resolveYearFromRequest } = require('../utils/academicYear');
 const { sendSafeError } = require('../utils/errorHandler');
+
+const normalizePortalMarks = (grade) => {
+  const source = grade.componentScores && typeof grade.componentScores === 'object'
+    ? grade.componentScores
+    : {
+        quiz: grade.quiz,
+        assignment: grade.assignment,
+        test: grade.test,
+        midterm: grade.midterm,
+        final: grade.final,
+      };
+  return Object.fromEntries(
+    Object.entries(source).map(([k, v]) => {
+      if (v === null || v === undefined || v === '') return [k, null];
+      const n = Number(v);
+      return [k, !Number.isFinite(n) || n === 0 ? null : n];
+    }),
+  );
+};
+
+const hasAnyFilledPortalMark = (marks) =>
+  Object.values(marks || {}).some((v) => v !== null && v !== undefined && Number(v) > 0);
 
 const normalizeClassLabel = (value) => {
   const label = String(value ?? '').trim();
@@ -278,6 +300,7 @@ const getStudentPortalStats = async (req, res) => {
         id: true,
         studentId: true,
         grade: true,
+        branchId: true,
         user: { select: { id: true, name: true, email: true } }
       }
     });
@@ -286,15 +309,38 @@ const getStudentPortalStats = async (req, res) => {
       return res.status(404).json({ message: 'Student Profile not found' });
     }
 
-    const selectedYear = req.selectedAcademicYear || await prisma.academicYear.findFirst({ where: { isActive: true }, select: { id: true } });
+    const requestedSemId = req.query.semesterId || null;
+    let activeSemester = null;
+    if (requestedSemId) {
+      activeSemester = await prisma.semester.findUnique({
+        where: { id: requestedSemId },
+        select: { id: true, academicYearId: true }
+      });
+    }
+
+    const selectedYear = await (async () => {
+      if (req.user?.role === 'SuperAdmin' && req.headers?.['x-super-admin-year-view-id'] && req.selectedAcademicYear) {
+        return req.selectedAcademicYear;
+      }
+      if (activeSemester?.academicYearId) {
+        return prisma.academicYear.findUnique({
+          where: { id: activeSemester.academicYearId },
+          select: { id: true }
+        });
+      }
+      return getActiveAcademicYear({
+        branchId: student.branchId || null,
+        selectedAcademicYear: student.branchId ? null : req.selectedAcademicYear
+      });
+    })();
     if (!selectedYear) return res.status(404).json({ message: 'No active academic year found.' });
 
-    const activeSemester = await (async () => {
-      if (req.query.semesterId) {
-        return prisma.semester.findFirst({ where: { id: req.query.semesterId, academicYearId: selectedYear.id }, select: { id: true } });
-      }
-      return prisma.semester.findFirst({ where: { isActive: true, academicYearId: selectedYear.id }, select: { id: true } });
-    })();
+    if (!activeSemester) {
+      activeSemester = await prisma.semester.findFirst({
+        where: { isActive: true, academicYearId: selectedYear.id },
+        select: { id: true, academicYearId: true }
+      });
+    }
 
     // Use aggregation for attendance stats (much faster than fetching all records)
     const attendanceAgg = await prisma.attendanceRecord.groupBy({
@@ -336,6 +382,7 @@ const getStudentPortalStats = async (req, res) => {
           test: true,
           midterm: true,
           final: true,
+          componentScores: true,
           total: true,
           percentage: true,
           updatedAt: true,
@@ -394,24 +441,22 @@ const getStudentPortalStats = async (req, res) => {
       return fee.paid ? sum : sum + Number(fee.amount || 0);
     }, 0);
 
-    const mappedGrades = grades.map(g => ({
-      ...g,
-      _id: g.id,
-      student: g.studentId,
-      class: g.class?.name || '',
-      teacher: g.teacherId,
-      subject: g.subjectRef?.name || g.subject || '',
-      examName: g.class?.subject || '',
-      marks: {
-        quiz: g.quiz,
-        assignment: g.assignment,
-        test: g.test,
-        midterm: g.midterm,
-        final: g.final
-      },
-      subjectRef: g.subjectRef || null,
-      classRef: g.class || null,
-    }));
+    const mappedGrades = grades.map(g => {
+      const marks = normalizePortalMarks(g);
+      return {
+        ...g,
+        _id: g.id,
+        student: g.studentId,
+        class: g.class?.name || '',
+        teacher: g.teacherId,
+        subject: g.subjectRef?.name || g.subject || '',
+        examName: g.class?.subject || '',
+        marks,
+        percentage: hasAnyFilledPortalMark(marks) ? g.percentage : null,
+        subjectRef: g.subjectRef || null,
+        classRef: g.class || null,
+      };
+    });
 
     const mappedFees = fees.map(f => ({
       ...f,
@@ -944,6 +989,7 @@ const getParentPortalStats = async (req, res) => {
               test: true,
               midterm: true,
               final: true,
+              componentScores: true,
               total: true,
               percentage: true,
               class: { select: { id: true, name: true, subject: true, stream: true } }
@@ -1003,19 +1049,19 @@ const getParentPortalStats = async (req, res) => {
           return { date: record.date, status: myRecord ? myRecord.status : 'Unknown' };
         });
 
-        const mappedGrades = grades.map(g => ({
-          ...g,
-          _id: g.id,
-          student: g.studentId,
-          class: g.classId,
-          teacher: g.teacherId,
-          marks: {
-            test: g.test,
-            midterm: g.midterm,
-            final: g.final
-          },
-          classRef: g.class || null
-        }));
+        const mappedGrades = grades.map(g => {
+          const marks = normalizePortalMarks(g);
+          return {
+            ...g,
+            _id: g.id,
+            student: g.studentId,
+            class: g.classId,
+            teacher: g.teacherId,
+            marks,
+            percentage: hasAnyFilledPortalMark(marks) ? g.percentage : null,
+            classRef: g.class || null,
+          };
+        });
 
         const mappedFees = fees.map(f => ({
           ...f,
@@ -1198,7 +1244,29 @@ const getSuperAdminStats = async (req, res) => {
       _count: { _all: true }
     });
 
-    const normalizeClassLabel = (value) => {
+    const normalizePortalMarks = (grade) => {
+  const source = grade.componentScores && typeof grade.componentScores === 'object'
+    ? grade.componentScores
+    : {
+        quiz: grade.quiz,
+        assignment: grade.assignment,
+        test: grade.test,
+        midterm: grade.midterm,
+        final: grade.final,
+      };
+  return Object.fromEntries(
+    Object.entries(source).map(([k, v]) => {
+      if (v === null || v === undefined || v === '') return [k, null];
+      const n = Number(v);
+      return [k, !Number.isFinite(n) || n === 0 ? null : n];
+    }),
+  );
+};
+
+const hasAnyFilledPortalMark = (marks) =>
+  Object.values(marks || {}).some((v) => v !== null && v !== undefined && Number(v) > 0);
+
+const normalizeClassLabel = (value) => {
       const label = String(value ?? '').trim();
       if (!label) return 'Unassigned';
       return label.replace(/^(\w)/u, (c) => c.toUpperCase())

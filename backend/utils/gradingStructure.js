@@ -50,6 +50,11 @@ async function resolveRequestedBranchId(prisma, req, { allowBody = false } = {})
     return childBranchIds[0] || null;
   }
 
+  // On read-only queries, teachers may request the branch of the class they are viewing.
+  if (!allowBody && user.role === 'Teacher' && req.query && Object.prototype.hasOwnProperty.call(req.query, 'branchId')) {
+    return normalizeBranchId(req.query.branchId);
+  }
+
   return normalizeBranchId(user.branchId || req.branchFilter?.branchId);
 }
 

@@ -1,10 +1,56 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from '../../api/axios';
 import StudentLayout from '../../components/StudentLayout';
 import { useLanguage } from '../../context/LanguageContext';
 
 const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const baseWeekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+const weekendDays = ['Saturday', 'Sunday'];
+
+const SLOT_TONES = [
+  { bar: 'bg-amber-500', bg: 'bg-amber-50', text: 'text-amber-700' },
+  { bar: 'bg-emerald-500', bg: 'bg-emerald-50', text: 'text-emerald-700' },
+  { bar: 'bg-blue-500', bg: 'bg-blue-50', text: 'text-blue-700' },
+];
+
+function getSlotTone(label) {
+  const str = String(label || '');
+  let hash = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return SLOT_TONES[hash % SLOT_TONES.length];
+}
+
+function buildTimetableGrid(slots) {
+  const presentDays = new Set(slots.map((s) => s.dayOfWeek).filter(Boolean));
+  const days = [
+    ...baseWeekdays,
+    ...weekendDays.filter((d) => presentDays.has(d)),
+  ];
+
+  const periodMap = new Map();
+  const slotMap = new Map();
+
+  for (const slot of slots) {
+    const startTime = slot.startTime || '';
+    const endTime = slot.endTime || '';
+    const periodKey = `${startTime}|${endTime}`;
+    if (!periodMap.has(periodKey)) {
+      periodMap.set(periodKey, { key: periodKey, startTime, endTime });
+    }
+    const cellKey = `${slot.dayOfWeek}|${periodKey}`;
+    if (!slotMap.has(cellKey)) slotMap.set(cellKey, []);
+    slotMap.get(cellKey).push(slot);
+  }
+
+  const periods = [...periodMap.values()].sort(
+    (a, b) => a.startTime.localeCompare(b.startTime) || a.endTime.localeCompare(b.endTime)
+  );
+
+  return { days, periods, slotMap };
+}
 
 function FetchError({ onRetry, t }) {
   return (
@@ -65,7 +111,10 @@ export default function StudentDashboard() {
   const passStatus = avgPct != null ? (avgPct >= gradingSettings.passMark ? t('pass') : t('fail')) : 'Incomplete';
 
   const todayName = dayNames[new Date().getDay()] || 'Monday';
-  const todaySlots = timetable.filter((s) => s.dayOfWeek === todayName).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
+  const { days: timetableDays, periods: timetablePeriods, slotMap: timetableSlotMap } = useMemo(
+    () => buildTimetableGrid(timetable),
+    [timetable]
+  );
 
   const statusLabel = (status) => {
     if (status === 'Absent') return t('absent');
@@ -97,101 +146,177 @@ export default function StudentDashboard() {
         <FetchError onRetry={load} t={t} />
       ) : (
         <>
-          <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-[1.6fr_1fr]">
-            {/* Today's schedule */}
-            <section className="rounded-2xl border border-[#d8e6ed] bg-white p-6 shadow-sm">
-              <div className="mb-4 flex items-center justify-between">
-                <h2 className="text-base font-bold text-[#203e4f]">{t('todaysSchedule')}</h2>
-                <Link to="/student/academics" className="text-xs font-bold text-[#3b6b82] hover:underline">{t('fullTimetable')}</Link>
-              </div>
-              <div className="space-y-3">
-                {todaySlots.length ? todaySlots.slice(0, 4).map((s, i) => (
-                  <div key={s.id || i} className={`rounded-xl border p-4 transition ${i === 0 ? 'border-[#3b6b82] bg-[#f0f6f9]' : 'border-[#e2edf2]'}`}>
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#63889b]">{i === 0 ? t('upNext') : `${t('period')} ${i + 1}`}</div>
-                    <div className="mt-1 text-base font-bold text-[#203e4f]">{s.subject?.name || s.class?.name}</div>
-                    <div className="text-xs text-[#547587] mt-0.5">{s.startTime} – {s.endTime}{s.room ? ` · ${t('room')} ${s.room}` : ''}</div>
-                  </div>
-                )) : (
-                  <p className="py-8 text-center text-xs text-[#66889a]">{t('noClassesToday', { day: todayName })}</p>
+          {/* GPA/Score + Attendance */}
+          <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
+            {gradingSettings.gpaEnabled ? (
+              <div className="rounded-2xl border border-[#d8e6ed] bg-white p-6 text-center shadow-sm">
+                <div className="text-xs font-bold uppercase tracking-wider text-[#63889b]">{t('currentGpa')}</div>
+                {gpa != null ? (
+                  <>
+                    <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#203e4f] bg-[#f0f6f9] text-2xl font-black text-[#203e4f] shadow-inner">{gpa}</div>
+                    <div className="mt-3 text-xs font-medium text-[#66889a]">{t('basedOnSubjects', { count: subjects.length, plural: subjects.length === 1 ? '' : 's' })}</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#e2edf2] text-sm font-bold text-[#88a7b8]">—</div>
+                    <div className="mt-3 text-xs font-medium text-[#66889a]">{t('pendingGrades')}</div>
+                  </>
                 )}
               </div>
-            </section>
+            ) : (
+              <div className="rounded-2xl border border-[#d8e6ed] bg-white p-6 text-center shadow-sm">
+                <div className="text-xs font-bold uppercase tracking-wider text-[#63889b]">{t('averageScore')}</div>
+                {avgPct != null ? (
+                  <>
+                    <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#203e4f] bg-[#f0f6f9] text-2xl font-black text-[#203e4f] shadow-inner">{avgPct.toFixed(0)}%</div>
+                    <div className={`mt-2 text-xs font-bold ${passStatus === t('pass') ? 'text-[#2d7a64]' : 'text-[#c53929]'}`}>{t('statusLabel', { status: passStatus })}</div>
+                    <div className="mt-0.5 text-xs text-[#66889a]">{t('passMarkLabel', { mark: gradingSettings.passMark })}</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#e2edf2] text-sm font-bold text-[#88a7b8]">—</div>
+                    <div className="mt-3 text-xs font-medium text-[#66889a]">{t('pendingGrades')}</div>
+                  </>
+                )}
+              </div>
+            )}
 
-            {/* GPA/Score + Attendance */}
-            <section className="space-y-6">
-              {gradingSettings.gpaEnabled ? (
-                <div className="rounded-2xl border border-[#d8e6ed] bg-white p-6 text-center shadow-sm">
-                  <div className="text-xs font-bold uppercase tracking-wider text-[#63889b]">{t('currentGpa')}</div>
-                  {gpa != null ? (
-                    <>
-                      <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#203e4f] bg-[#f0f6f9] text-2xl font-black text-[#203e4f] shadow-inner">{gpa}</div>
-                      <div className="mt-3 text-xs font-medium text-[#66889a]">{t('basedOnSubjects', { count: subjects.length, plural: subjects.length === 1 ? '' : 's' })}</div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#e2edf2] text-sm font-bold text-[#88a7b8]">—</div>
-                      <div className="mt-3 text-xs font-medium text-[#66889a]">{t('pendingGrades')}</div>
-                    </>
-                  )}
-                </div>
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-[#d8e6ed] bg-white p-6 text-center shadow-sm">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#63889b]">{t('attendance')}</div>
+              <div className="mt-2 text-3xl font-black text-[#203e4f]">{attendanceRate}%</div>
+              <div className="mt-1 text-xs font-medium text-[#66889a]">{attendanceRate >= 90 ? t('excellentConsistency') : t('keepItUp')}</div>
+            </div>
+          </div>
+
+          {/* Timetable (half page) + Recent grades (other half) */}
+          <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+            {/* Timetable */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="text-sm font-bold text-[#203e4f]">{t('timetable')}</h2>
+              </div>
+              {timetable.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[#66889a]">{t('noTimetable')}</p>
               ) : (
-                <div className="rounded-2xl border border-[#d8e6ed] bg-white p-6 text-center shadow-sm">
-                  <div className="text-xs font-bold uppercase tracking-wider text-[#63889b]">{t('averageScore')}</div>
-                  {avgPct != null ? (
-                    <>
-                      <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#203e4f] bg-[#f0f6f9] text-2xl font-black text-[#203e4f] shadow-inner">{avgPct.toFixed(0)}%</div>
-                      <div className={`mt-2 text-xs font-bold ${passStatus === t('pass') ? 'text-[#2d7a64]' : 'text-[#c53929]'}`}>{t('statusLabel', { status: passStatus })}</div>
-                      <div className="mt-0.5 text-xs text-[#66889a]">{t('passMarkLabel', { mark: gradingSettings.passMark })}</div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="mx-auto mt-3 flex h-24 w-24 items-center justify-center rounded-full border-4 border-[#e2edf2] text-sm font-bold text-[#88a7b8]">—</div>
-                      <div className="mt-3 text-xs font-medium text-[#66889a]">{t('pendingGrades')}</div>
-                    </>
-                  )}
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[440px] border-collapse">
+                    <thead>
+                      <tr>
+                        <th className="w-12 border-b border-slate-100 p-1.5 text-left">
+                          <span className="sr-only">{t('time')}</span>
+                        </th>
+                        {timetableDays.map((day) => {
+                          const isToday = day === todayName;
+                          return (
+                            <th
+                              key={day}
+                              className={`border-b border-slate-100 px-1.5 py-2 text-center text-[10px] font-bold uppercase tracking-wide ${
+                                isToday ? 'bg-slate-50/80 text-[#203e4f]' : 'text-slate-500'
+                              }`}
+                            >
+                              {day}
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {timetablePeriods.map((period) => (
+                        <tr key={period.key}>
+                          <td className="border-r border-slate-100 px-1.5 py-1.5 align-top text-[10px] font-semibold text-slate-400 whitespace-nowrap">
+                            <div>{period.startTime}</div>
+                            {period.endTime && (
+                              <div className="text-[9px] font-normal text-slate-300">{period.endTime}</div>
+                            )}
+                          </td>
+                          {timetableDays.map((day) => {
+                            const isToday = day === todayName;
+                            const cellSlots = timetableSlotMap.get(`${day}|${period.key}`) || [];
+                            return (
+                              <td
+                                key={`${day}|${period.key}`}
+                                className={`border border-slate-50 p-1 align-top ${
+                                  isToday ? 'bg-slate-50/40' : ''
+                                }`}
+                              >
+                                {cellSlots.length === 0 ? (
+                                  <div className="h-9" />
+                                ) : (
+                                  <div className="space-y-1">
+                                    {cellSlots.map((slot, idx) => {
+                                      const title = slot.subject?.name || slot.class?.name || 'Class';
+                                      const subtitle = [
+                                        slot.subject?.name ? slot.class?.name : null,
+                                        slot.section?.name,
+                                        slot.room ? `${t('room')} ${slot.room}` : null,
+                                      ].filter(Boolean).join(' · ');
+                                      const tone = getSlotTone(title);
+                                      return (
+                                        <div
+                                          key={slot.id || idx}
+                                          title={subtitle ? `${title} — ${subtitle}` : title}
+                                          className={`flex gap-1.5 rounded-lg ${tone.bg} px-2 py-1.5`}
+                                        >
+                                          <span className={`w-1 shrink-0 rounded-full ${tone.bar}`} />
+                                          <div className="min-w-0">
+                                            <div className={`truncate text-[9px] font-bold uppercase leading-tight ${tone.text}`}>
+                                              {title}
+                                            </div>
+                                            {subtitle && (
+                                              <div className="truncate text-[11px] font-bold leading-tight text-slate-900">
+                                                {subtitle}
+                                              </div>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
+            </section>
 
-              <div className="rounded-2xl border border-[#d8e6ed] bg-white p-6 text-center shadow-sm">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#63889b]">{t('attendance')}</div>
-                <div className="mt-1 text-3xl font-black text-[#203e4f]">{attendanceRate}%</div>
-                <div className="mt-1 text-xs font-medium text-[#66889a]">{attendanceRate >= 90 ? t('excellentConsistency') : t('keepItUp')}</div>
+            {/* Recent grades */}
+            <section className="rounded-2xl border border-[#d8e6ed] bg-white p-5 shadow-sm">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-base font-bold text-[#203e4f]">{t('recentGradesLabel')}</h2>
+                <Link to="/student/academics" className="text-xs font-bold text-[#3b6b82] hover:underline">{t('viewAll')}</Link>
+              </div>
+              <div className="divide-y divide-[#edf3f6]">
+                {grades.slice(0, 5).map((g, i) => {
+                  const pct = Number(g.percentage || 0);
+                  return (
+                    <div key={g._id || i} className="flex items-center justify-between gap-3 py-3">
+                      <div className="flex items-center gap-3">
+                        <span className={`flex h-9 w-9 items-center justify-center rounded-lg text-xs font-black ${
+                          pct >= 80 ? 'bg-[#dcf5eb] text-[#2d7a64]' : pct >= 60 ? 'bg-amber-50 text-amber-700' : 'bg-[#fdf3f2] text-[#c53929]'
+                        }`}>
+                          {pct.toFixed(0)}
+                        </span>
+                        <div>
+                          <div className="text-xs font-bold text-[#203e4f]">{g.subject || t('subject')}</div>
+                          <div className="text-[11px] text-[#66889a]">{g.examName || g.class || ''}</div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-xs font-extrabold text-[#203e4f]">{pct.toFixed(0)}/100</div>
+                        <div className="text-[10px] text-[#66889a]">{g.class || ''}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {grades.length === 0 && <p className="py-8 text-center text-xs text-[#66889a]">{t('noGradesYet')}</p>}
               </div>
             </section>
           </div>
-
-          {/* Recent grades */}
-          <section className="mt-6 rounded-2xl border border-[#d8e6ed] bg-white p-6 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#203e4f]">{t('recentGradesLabel')}</h2>
-              <Link to="/student/academics" className="text-xs font-bold text-[#3b6b82] hover:underline">{t('viewAll')}</Link>
-            </div>
-            <div className="divide-y divide-[#edf3f6]">
-              {grades.slice(0, 5).map((g, i) => {
-                const pct = Number(g.percentage || 0);
-                return (
-                  <div key={g._id || i} className="flex items-center justify-between gap-3 py-3">
-                    <div className="flex items-center gap-3">
-                      <span className={`flex h-9 w-9 items-center justify-center rounded-lg text-xs font-black ${
-                        pct >= 80 ? 'bg-[#dcf5eb] text-[#2d7a64]' : pct >= 60 ? 'bg-amber-50 text-amber-700' : 'bg-[#fdf3f2] text-[#c53929]'
-                      }`}>
-                        {pct.toFixed(0)}
-                      </span>
-                      <div>
-                        <div className="text-xs font-bold text-[#203e4f]">{g.subject || t('subject')}</div>
-                        <div className="text-[11px] text-[#66889a]">{g.examName || g.class || ''}</div>
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-xs font-extrabold text-[#203e4f]">{pct.toFixed(0)}/100</div>
-                      <div className="text-[10px] text-[#66889a]">{g.class || ''}</div>
-                    </div>
-                  </div>
-                );
-              })}
-              {grades.length === 0 && <p className="py-8 text-center text-xs text-[#66889a]">{t('noGradesYet')}</p>}
-            </div>
-          </section>
 
           {/* Attendance history */}
           <section className="mt-6 rounded-2xl border border-[#d8e6ed] bg-white p-6 shadow-sm">

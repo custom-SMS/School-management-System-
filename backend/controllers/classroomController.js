@@ -46,15 +46,73 @@ const {
 } = require('../utils/gradingStructure');
 
 const getSelectedYear = async (req, branchId = null) => {
-  if (req?.selectedAcademicYear) return req.selectedAcademicYear;
   const superAdminYearHeader = req?.headers?.['x-super-admin-year-view-id'];
   if (req?.user?.role === 'SuperAdmin' && superAdminYearHeader) {
+    if (req?.selectedAcademicYear?.id === superAdminYearHeader) {
+      return req.selectedAcademicYear;
+    }
     const year = await prisma.academicYear.findUnique({
       where: { id: superAdminYearHeader }
     });
     if (year) return year;
   }
+  if (branchId) {
+    return getActiveAcademicYear({ branchId });
+  }
+  if (req?.selectedAcademicYear) return req.selectedAcademicYear;
   return getActiveAcademicYear({ branchId });
+};
+
+/**
+ * Resolves the consistent (academicYearId, semester) pair used by both grade
+ * writes (saveGrades) and grade reads (getGrades, getClassGradeSummary, recallGrades).
+ */
+const resolveGradeContext = async (
+  req,
+  {
+    branchId = null,
+    classAcademicYearId = null,
+    requestedYearId = null,
+    requestedSemesterId = null,
+  } = {},
+) => {
+  const superAdminYearHeader = req?.user?.role === 'SuperAdmin'
+    ? req?.headers?.['x-super-admin-year-view-id']
+    : null;
+
+  let semester = null;
+  if (requestedSemesterId) {
+    semester = await prisma.semester.findUnique({
+      where: { id: requestedSemesterId },
+    });
+  }
+
+  let targetYearId = null;
+  if (superAdminYearHeader) {
+    const headerYear = await getSelectedYear(req, branchId);
+    targetYearId = requestedYearId || headerYear?.id || null;
+  } else if (requestedYearId) {
+    targetYearId = requestedYearId;
+  } else if (semester?.academicYearId) {
+    targetYearId = semester.academicYearId;
+  } else {
+    const activeYear = await getSelectedYear(req, branchId);
+    targetYearId = activeYear?.id || classAcademicYearId || null;
+  }
+
+  if (!semester && targetYearId) {
+    semester = await prisma.semester.findFirst({
+      where: {
+        isActive: true,
+        academicYearId: targetYearId,
+      },
+    }) || await prisma.semester.findFirst({
+      where: { academicYearId: targetYearId },
+      orderBy: { order: 'asc' },
+    });
+  }
+
+  return { targetYearId, semester };
 };
 
 const cleanGradeName = (name) => {
@@ -947,13 +1005,12 @@ const saveGrades = async (req, res) => {
       return res.status(authorization.status).json({ message: authorization.message });
     }
 
-    const activeYear = await prisma.academicYear.findFirst({
-      where: { isActive: true, branchId: klass.branchId || undefined }
-    }) || await prisma.academicYear.findFirst({
-      where: { isActive: true }
+    const { targetYearId, semester: activeSemester } = await resolveGradeContext(req, {
+      branchId: klass.branchId || null,
+      classAcademicYearId: klass.academicYearId || null,
+      requestedYearId: academicYearId || null,
+      requestedSemesterId: req.body.semesterId || null,
     });
-
-    const targetYearId = academicYearId || activeYear?.id || klass.academicYearId;
 
     if (!targetYearId) {
       return res.status(400).json({ message: 'Academic year context could not be resolved.' });
@@ -1012,24 +1069,6 @@ const saveGrades = async (req, res) => {
           { name: 'Final', weight: weights.finalWeight ?? 40 },
         ];
 
-    // Resolve the active semester — prefer explicit body param, fall back to branch-specific active
-    const activeSemester = await (async () => {
-      if (req.body.semesterId) {
-        return prisma.semester.findUnique({ where: { id: req.body.semesterId } });
-      }
-      const active = await prisma.semester.findFirst({
-        where: {
-          isActive: true,
-          academicYearId: targetYearId
-        }
-      });
-      if (active) return active;
-      return prisma.semester.findFirst({
-        where: { academicYearId: targetYearId },
-        orderBy: { order: 'asc' }
-      });
-    })();
-
     // If submitting to homeroom, resolve the homeroom teachers for each student
     let studentSectionTeacherMap = new Map();
     let classHomeroomTeacherId = null;
@@ -1065,18 +1104,41 @@ const saveGrades = async (req, res) => {
     }
 
     // Pre-validate every grade entry before performing any database writes
+    const knownComponentNames = new Set(gradingComponents.map((c) => c.name));
+    const legacyMarkKeys = new Set(['quiz', 'assignment', 'test', 'midterm', 'final']);
     const preparedGrades = [];
     for (let data of gradesData) {
       const marks = data.marks || {};
 
-      // Validate and score each dynamic component
+      const unknownNonZeroKeys = Object.entries(marks)
+        .filter(([key, val]) =>
+          !knownComponentNames.has(key) &&
+          !legacyMarkKeys.has(key) &&
+          val !== null &&
+          val !== undefined &&
+          Number(val) !== 0
+        )
+        .map(([key]) => key);
+
+      if (unknownNonZeroKeys.length > 0) {
+        return res.status(400).json({
+          message: `Grade components (${unknownNonZeroKeys.join(', ')}) do not match the active grading structure (${gradingComponents.map((c) => c.name).join(', ')}). Please refresh and try again.`,
+          code: 'GRADING_STRUCTURE_MISMATCH',
+        });
+      }
+
+      // Validate and score each dynamic component (preserve null for unfilled components)
       const componentScores = {};
       let total = 0;
       for (const comp of gradingComponents) {
         const raw = marks[comp.name];
-        const score = raw === null || raw === undefined ? 0 : Number(raw);
+        if (raw === null || raw === undefined || raw === '' || Number(raw) === 0) {
+          componentScores[comp.name] = null;
+          continue;
+        }
+        const score = Number(raw);
         const maxScore = comp.weight; // The weight is also the max score for this component
-        
+
         // Validate score is between 0 and max score for this component
         if (Number.isNaN(score) || score < 0 || score > maxScore) {
           return res.status(400).json({
@@ -1089,16 +1151,17 @@ const saveGrades = async (req, res) => {
         // Store raw score directly
         componentScores[comp.name] = score;
         // Calculate total contribution: (score / maxScore) * weight
-        const percentageForComponent = (score / maxScore) * 100;
+        const percentageForComponent = maxScore > 0 ? (score / maxScore) * 100 : 0;
         total += percentageForComponent * (comp.weight / 100);
       }
 
-      // Legacy fixed fields for backward compatibility (used by old client code)
-      const quiz = Number(marks.quiz || componentScores['Quiz'] || 0);
-      const assignment = Number(marks.assignment || componentScores['Assignment'] || 0);
-      const midterm = Number(marks.midterm || componentScores['Midterm'] || 0);
-      const final = Number(marks.final || componentScores['Final'] || componentScores['Final Exam'] || 0);
-      const test = Number(marks.test || 0);
+      // Legacy fixed fields for backward compatibility (preserve null when unfilled)
+      const toNullableNum = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+      const quiz = toNullableNum(marks.quiz) ?? toNullableNum(componentScores['Quiz']);
+      const assignment = toNullableNum(marks.assignment) ?? toNullableNum(componentScores['Assignment']);
+      const midterm = toNullableNum(marks.midterm) ?? toNullableNum(componentScores['Midterm']);
+      const final = toNullableNum(marks.final) ?? toNullableNum(componentScores['Final']) ?? toNullableNum(componentScores['Final Exam']);
+      const test = toNullableNum(marks.test);
 
       const percentage = Number(total.toFixed(2));
       preparedGrades.push({
@@ -1301,21 +1364,12 @@ const recallGrades = async (req, res) => {
       }
     }
 
-    const targetYear = await getSelectedYear(req, klass.branchId);
-    const targetYearId = targetYear?.id || klass.academicYearId;
-
-    let resolvedSemesterId = semesterId || null;
-    if (!resolvedSemesterId && targetYearId) {
-      const activeSem = await prisma.semester.findFirst({
-        where: { isActive: true, academicYearId: targetYearId },
-        select: { id: true }
-      }) || await prisma.semester.findFirst({
-        where: { academicYearId: targetYearId },
-        orderBy: { order: 'asc' },
-        select: { id: true }
-      });
-      resolvedSemesterId = activeSem?.id || null;
-    }
+    const { targetYearId, semester: resolvedSemester } = await resolveGradeContext(req, {
+      branchId: klass.branchId || null,
+      classAcademicYearId: klass.academicYearId || null,
+      requestedSemesterId: semesterId || null,
+    });
+    const resolvedSemesterId = resolvedSemester?.id || semesterId || null;
 
     const normalizedSubject = subject && subject !== 'ALL' ? subject : null;
     const baseWhere = {
@@ -1688,18 +1742,41 @@ const setGradingStructure = async (req, res) => {
 
 const getGradingStructure = async (req, res) => {
   try {
-    const targetBranchId = await resolveRequestedBranchId(prisma, req);
+    let targetBranchId = await resolveRequestedBranchId(prisma, req);
+    if (req.query?.classId && prisma.class?.findUnique) {
+      const targetClass = await prisma.class.findUnique({
+        where: { id: String(req.query.classId) },
+        select: { branchId: true },
+      });
+      if (targetClass) {
+        targetBranchId = targetClass.branchId ?? null;
+      }
+    }
+
     const branchCheck = await validateTargetBranchAccess(prisma, req, targetBranchId);
     if (!branchCheck.ok) {
       return res.status(branchCheck.status).json({ message: branchCheck.message });
     }
 
-    // Get the academic year from header/context or use active year
-    const selectedYear = await getSelectedYear(req, targetBranchId);
-    if (!selectedYear) {
-      return res.status(400).json({ message: 'No active academic year found.' });
+    // Resolve academic year consistently with grade reads/writes
+    const requestedYearId = req.query?.academicYearId ? String(req.query.academicYearId) : null;
+    let academicYearId = null;
+    if (requestedYearId && prisma.academicYear?.findUnique) {
+      const requestedYear = await prisma.academicYear.findUnique({
+        where: { id: requestedYearId },
+        select: { id: true, isActive: true },
+      });
+      if (requestedYear && (requestedYear.isActive || req.user?.role === 'SuperAdmin')) {
+        academicYearId = requestedYear.id;
+      }
     }
-    const academicYearId = selectedYear.id;
+    if (!academicYearId) {
+      const selectedYear = await getSelectedYear(req, targetBranchId);
+      if (!selectedYear) {
+        return res.status(400).json({ message: 'No active academic year found.' });
+      }
+      academicYearId = selectedYear.id;
+    }
 
     const structure = await resolveGradingStructure(prisma, {
       academicYearId,
@@ -1834,11 +1911,12 @@ const resetBranchGradingStructure = async (req, res) => {
 const getGrades = async (req, res) => {
   try {
     const { classId, subject } = req.params;
-    const { semesterId } = req.query;
+    const normalizedSubject = String(subject || '').trim();
+    const { semesterId, academicYearId } = req.query;
 
     const targetClass = await prisma.class.findUnique({
       where: { id: classId },
-      select: { branchId: true }
+      select: { branchId: true, academicYearId: true }
     });
     if (!targetClass) {
       return res.status(404).json({ message: 'Class not found.' });
@@ -1857,31 +1935,23 @@ const getGrades = async (req, res) => {
       }
     }
 
-    const targetYear = await getSelectedYear(req, targetClass.branchId);
-    const targetYearId = targetYear?.id;
+    const { targetYearId, semester } = await resolveGradeContext(req, {
+      branchId: targetClass.branchId || null,
+      classAcademicYearId: targetClass.academicYearId || null,
+      requestedYearId: academicYearId || null,
+      requestedSemesterId: semesterId || null,
+    });
 
-    // Build where clause — filter by semester if provided
-    const where = { classId, subject };
+    // Build where clause — use the same resolved (academicYearId, semesterId) as saveGrades
+    const where = { classId, subject: normalizedSubject };
     if (targetYearId) {
       where.academicYearId = targetYearId;
     }
 
-    if (semesterId) {
+    if (semester?.id) {
+      where.semesterId = semester.id;
+    } else if (semesterId) {
       where.semesterId = semesterId;
-    } else {
-      let activeSemester = await prisma.semester.findFirst({
-        where: {
-          isActive: true,
-          academicYearId: targetYearId || undefined
-        }
-      });
-      if (!activeSemester && targetYearId) {
-        activeSemester = await prisma.semester.findFirst({
-          where: { academicYearId: targetYearId },
-          orderBy: { order: 'asc' }
-        });
-      }
-      if (activeSemester?.id) where.semesterId = activeSemester.id;
     }
 
     const grades = await prisma.grade.findMany({
@@ -1954,25 +2024,14 @@ const getClassGradeSummary = async (req, res) => {
       }
     }
 
-    const targetYear = await getSelectedYear(req, targetClass.branchId);
-    const targetYearId = targetYear?.id || targetClass.academicYearId;
-
-    let resolvedSemester = null;
-    if (semesterId) {
-      resolvedSemester = await prisma.semester.findUnique({
-        where: { id: semesterId },
-        select: { id: true, name: true, order: true }
-      });
-    } else if (targetYearId) {
-      resolvedSemester = await prisma.semester.findFirst({
-        where: { isActive: true, academicYearId: targetYearId },
-        select: { id: true, name: true, order: true }
-      }) || await prisma.semester.findFirst({
-        where: { academicYearId: targetYearId },
-        orderBy: { order: 'asc' },
-        select: { id: true, name: true, order: true }
-      });
-    }
+    const { targetYearId, semester: resolvedSemesterDoc } = await resolveGradeContext(req, {
+      branchId: targetClass.branchId || null,
+      classAcademicYearId: targetClass.academicYearId || null,
+      requestedSemesterId: semesterId || null,
+    });
+    const resolvedSemester = resolvedSemesterDoc
+      ? { id: resolvedSemesterDoc.id, name: resolvedSemesterDoc.name, order: resolvedSemesterDoc.order }
+      : null;
 
     const [grades, classRoster] = await Promise.all([
       prisma.grade.findMany({

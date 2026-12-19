@@ -23,7 +23,7 @@ const { verifyToken, checkRole, checkScope, injectBranchFilter } = require('../m
 const { sensitiveLimiter } = require('../middleware/rateLimiter');
 
 // Full Dynamic Report Card Endpoints
-router.get('/full/:studentId/:academicYearId', verifyToken, injectBranchFilter, getDynamicReportCard);
+router.get('/full/:studentId/:academicYearId', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher', 'Student', 'Parent']), injectBranchFilter, getDynamicReportCard);
 router.put('/full/:studentId/:academicYearId', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, invalidateResource('report-cards'), updateDynamicReportCard);
 
 // Compile (Admin/SuperAdmin/BranchAdmin/Teacher)

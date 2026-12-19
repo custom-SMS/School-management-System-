@@ -26,10 +26,11 @@ export function useStudentDashboardQuery() {
         subjects: subjectsRes.data?.subjects || [],
       };
     },
-    staleTime: 5 * 60 * 1000, // 5 minutes
+    staleTime: 30 * 1000, // 30 seconds so newly saved teacher marks appear promptly
     gcTime: 10 * 60 * 1000,
     retry: 1,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    enabled: true,
   });
 }
 
@@ -50,10 +51,10 @@ export function useStudentAcademicsQuery(semesterId?: string) {
         subjects: subjectsRes.data?.subjects || [],
       };
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30 * 1000,
     gcTime: 10 * 60 * 1000,
     retry: 1,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -64,10 +65,10 @@ export function useStudentAttendanceQuery() {
       const res = await api.get('/stats/student/me');
       return res.data;
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30 * 1000,
     gcTime: 10 * 60 * 1000,
     retry: 1,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -84,9 +85,9 @@ export function useStudentFinanceQuery() {
         profile: profileRes.data || null,
       };
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30 * 1000,
     gcTime: 10 * 60 * 1000,
     retry: 1,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 }
