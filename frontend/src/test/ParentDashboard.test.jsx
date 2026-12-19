@@ -37,6 +37,14 @@ describe('ParentDashboard Partial Semester Grade Guard', () => {
         profile: { _id: 'stu-1', user: { name: 'Aadil' } },
         assignedSubjectsCount: 6,
         allAssessmentsComplete: false,
+        subjects: [
+          { subjectKey: 'sub-1', subjectName: 'Herrega', percentage: 28, isComplete: false },
+          { subjectKey: 'sub-2', subjectName: 'Amharic', percentage: null, isComplete: false },
+          { subjectKey: 'sub-3', subjectName: 'Gadaa', percentage: null, isComplete: false },
+          { subjectKey: 'sub-4', subjectName: 'S/Naannoo', percentage: null, isComplete: false },
+          { subjectKey: 'sub-5', subjectName: 'English', percentage: null, isComplete: false },
+          { subjectKey: 'sub-6', subjectName: 'Og-Aartii', percentage: null, isComplete: false },
+        ],
         grades: [
           {
             _id: 'g-1',
@@ -63,5 +71,8 @@ describe('ParentDashboard Partial Semester Grade Guard', () => {
     expect(screen.getByText('Available when all assessments are graded')).toBeInTheDocument();
     expect(screen.queryByText(/Status:\s*Fail/i)).not.toBeInTheDocument();
     expect(screen.queryByText('28%')).toBeInTheDocument(); // Still shown in Recent Grades per-subject row
+    for (const subject of ['Herrega', 'Amharic', 'Gadaa', 'S/Naannoo', 'English', 'Og-Aartii']) {
+      expect(screen.getByText(subject)).toBeInTheDocument();
+    }
   });
 });

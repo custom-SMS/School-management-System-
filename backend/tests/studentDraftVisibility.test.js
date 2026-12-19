@@ -375,5 +375,34 @@ describe('Student & Parent Draft Mark Visibility (Dynamic Components & Branch Ye
     expect(detailRes.body.subject.name).toBe('Amharic');
     expect(detailRes.body.assessments.every((a) => a.score === null && a.percentage === null)).toBe(true);
     expect(detailRes.body.summary.totalMarks).toBeNull();
+
+    prisma.parent.findUnique.mockResolvedValue({
+      id: 'parent-1',
+      parentId: 'PAR/001',
+      fullName: 'Parent One',
+      children: [{ id: STUDENT_ID }],
+    });
+    const parentCookie = createAuthCookie({
+      _id: 'user-parent-1',
+      role: 'Parent',
+    });
+    const parentStatsRes = await request(app)
+      .get('/api/stats/parent/me')
+      .set('Cookie', [parentCookie]);
+
+    expect(parentStatsRes.statusCode).toBe(200);
+    const child = parentStatsRes.body.children[0];
+    expect(child.assignedSubjectsCount).toBe(6);
+    expect(child.subjects.map((s) => s.subjectName)).toEqual([
+      'Herrega',
+      'Amharic',
+      'Gadaa',
+      'S/Naannoo',
+      'English',
+      'Og-Aartii',
+    ]);
+    const ungradedSubject = child.subjects.find((s) => s.subjectName === 'Og-Aartii');
+    expect(ungradedSubject.percentage).toBeNull();
+    expect(ungradedSubject.isComplete).toBe(false);
   });
 });
