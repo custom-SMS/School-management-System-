@@ -177,6 +177,81 @@ function isGradeComplete(grade, gradingStructure = null) {
   return ['quiz', 'assignment', 'midterm', 'final'].every((key) => hasFilledField(key));
 }
 
+const cleanGradeName = (name) =>
+  String(name || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/grade|class/g, '');
+
+/**
+ * Resolves all distinct subjects registered for a student's grade/class/timetable
+ * in the target academic year (deduplicated by normalized lowercase subject name).
+ */
+async function resolveEnrolledSubjectsForStudent(prisma, student, academicYearId) {
+  if (!student) return [];
+  const activeEnrollment = (student.enrollments || []).find((entry) => entry.academicYearId === academicYearId) || null;
+  const gradeLevel = activeEnrollment?.grade || student.grade || '';
+  const cleanStudentGrade = cleanGradeName(gradeLevel);
+  const classId = activeEnrollment?.section?.classId || null;
+  const className = activeEnrollment?.section?.class?.name || gradeLevel || null;
+
+  const [classSubjects, branchSubjects, timetableRows] = await Promise.all([
+    classId && prisma.classSubject?.findMany
+      ? prisma.classSubject.findMany({
+          where: { classId },
+          include: { subject: { select: { id: true, name: true } } },
+        }).catch(() => [])
+      : Promise.resolve([]),
+    cleanStudentGrade && prisma.subject?.findMany
+      ? prisma.subject.findMany({
+          where: student.branchId
+            ? { OR: [{ branchId: student.branchId }, { branchId: null }] }
+            : {},
+          select: { id: true, name: true, gradesOffered: true },
+        }).catch(() => [])
+      : Promise.resolve([]),
+    classId && academicYearId && prisma.timetable?.findMany
+      ? prisma.timetable.findMany({
+          where: {
+            classId,
+            academicYearId,
+            subjectId: { not: null },
+          },
+          include: { subject: { select: { id: true, name: true } } },
+        }).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const byKey = new Map();
+  const addSubject = (subj) => {
+    if (!subj?.name) return;
+    const norm = subj.name.trim().toLowerCase();
+    if (!norm) return;
+    if (!byKey.has(norm)) {
+      byKey.set(norm, {
+        subjectKey: String(subj.id || subj.name.trim()),
+        subjectId: subj.id || null,
+        subjectName: subj.name.trim(),
+        classId,
+        className,
+      });
+    }
+  };
+
+  (classSubjects || []).forEach((cs) => addSubject(cs.subject));
+  (branchSubjects || []).forEach((s) => {
+    const offered = Array.isArray(s.gradesOffered) ? s.gradesOffered : [];
+    const matchesGrade = offered.some((g) => {
+      const cleanOffered = cleanGradeName(g);
+      return cleanOffered && cleanOffered === cleanStudentGrade;
+    });
+    if (matchesGrade) addSubject(s);
+  });
+  (timetableRows || []).forEach((t) => addSubject(t.subject));
+
+  return Array.from(byKey.values());
+}
+
 module.exports = {
   normalizeBranchId,
   canManageAllBranches,
@@ -185,4 +260,6 @@ module.exports = {
   resolveGradingStructure,
   resolveGradingPassMark,
   isGradeComplete,
+  cleanGradeName,
+  resolveEnrolledSubjectsForStudent,
 };

@@ -14,8 +14,9 @@ export function isPortalGradeComplete(grade) {
  */
 export function summarizeChildGrades(child) {
   const grades = child?.grades || [];
-  const assignedCount = child?.assignedSubjectsCount || child?.subjects?.length || grades.length;
-  const completedCount = grades.filter(isPortalGradeComplete).length;
+  const subjects = child?.subjects || [];
+  const assignedCount = child?.assignedSubjectsCount || subjects.length || grades.length;
+  const completedCount = (subjects.length > 0 ? subjects : grades).filter(isPortalGradeComplete).length;
   const allComplete =
     child?.allAssessmentsComplete !== undefined
       ? Boolean(child.allAssessmentsComplete)
@@ -32,4 +33,30 @@ export function summarizeChildGrades(child) {
     allComplete,
     avgExact,
   };
+}
+
+/**
+ * Returns the full subject list for a child, falling back to recorded grades
+ * when `subjects` is absent.
+ */
+export function getChildSubjectRows(child) {
+  const subjects = child?.subjects || [];
+  if (subjects.length > 0) {
+    return subjects.map((sub, idx) => ({
+      id: sub.subjectKey || sub.subjectId || sub.gradeId || sub.subjectName || idx,
+      subjectName: sub.subjectName || 'Subject',
+      courseCode: sub.courseCode || null,
+      percentage: sub.percentage,
+      isComplete: Boolean(sub.isComplete),
+      marks: sub.marks || null,
+    }));
+  }
+  return (child?.grades || []).map((g, idx) => ({
+    id: g._id || g.id || g.subject || idx,
+    subjectName: g.subject || 'Subject',
+    courseCode: g.classRef?.subject || null,
+    percentage: g.percentage,
+    isComplete: isPortalGradeComplete(g),
+    marks: g.marks || null,
+  }));
 }

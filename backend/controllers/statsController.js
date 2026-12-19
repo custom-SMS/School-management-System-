@@ -1,61 +1,55 @@
 const prisma = require('../prisma');
 const { getActiveAcademicYear, resolveYearFromRequest } = require('../utils/academicYear');
 const { sendSafeError } = require('../utils/errorHandler');
-const { resolveGradingStructure, isGradeComplete } = require('../utils/gradingStructure');
+const { resolveGradingStructure, isGradeComplete, resolveEnrolledSubjectsForStudent } = require('../utils/gradingStructure');
 
-const normalizeComparableGrade = (value) =>
-  String(value || '')
-    .trim()
-    .replace(/^(grade|class)\s*/i, '')
-    .trim()
-    .toLowerCase();
+const buildChildSubjectsSummary = (enrolledSubjects, mappedGrades) => {
+  const gradeByNormName = new Map();
+  const gradeBySubjectId = new Map();
 
-const resolveChildAssignedSubjectCount = async (student, academicYearId) => {
-  const activeEnrollment = (student.enrollments || []).find((entry) => entry.academicYearId === academicYearId) || null;
-  const gradeLevel = activeEnrollment?.grade || student.grade || '';
-  const cleanGrade = normalizeComparableGrade(gradeLevel);
-  const classId = activeEnrollment?.section?.classId || null;
-
-  const [classSubjects, branchSubjects, timetableRows] = await Promise.all([
-    classId && prisma.classSubject?.findMany
-      ? prisma.classSubject.findMany({
-          where: { classId },
-          include: { subject: { select: { id: true, name: true } } }
-        }).catch(() => [])
-      : Promise.resolve([]),
-    cleanGrade && prisma.subject?.findMany
-      ? prisma.subject.findMany({
-          where: student.branchId
-            ? { OR: [{ branchId: student.branchId }, { branchId: null }] }
-            : {},
-          select: { id: true, name: true, gradesOffered: true }
-        }).catch(() => [])
-      : Promise.resolve([]),
-    classId && academicYearId && prisma.timetable?.findMany
-      ? prisma.timetable.findMany({
-          where: { classId, academicYearId, subjectId: { not: null } },
-          include: { subject: { select: { id: true, name: true } } }
-        }).catch(() => [])
-      : Promise.resolve([])
-  ]);
-
-  const subjectKeys = new Set();
-  (classSubjects || []).forEach((cs) => {
-    const norm = cs.subject?.name?.trim().toLowerCase();
-    if (norm) subjectKeys.add(norm);
-  });
-  (branchSubjects || []).forEach((s) => {
-    const offered = Array.isArray(s.gradesOffered) ? s.gradesOffered : [];
-    const matches = offered.some((g) => normalizeComparableGrade(g) === cleanGrade);
-    const norm = s.name?.trim().toLowerCase();
-    if (matches && norm) subjectKeys.add(norm);
-  });
-  (timetableRows || []).forEach((t) => {
-    const norm = t.subject?.name?.trim().toLowerCase();
-    if (norm) subjectKeys.add(norm);
+  (mappedGrades || []).forEach((g) => {
+    const norm = String(g.subject || g.subjectRef?.name || g.classRef?.subject || '').trim().toLowerCase();
+    if (norm && !gradeByNormName.has(norm)) gradeByNormName.set(norm, g);
+    const sid = g.subjectId || g.subjectRef?.id;
+    if (sid && !gradeBySubjectId.has(String(sid))) gradeBySubjectId.set(String(sid), g);
   });
 
-  return subjectKeys.size;
+  const merged = new Map();
+
+  (enrolledSubjects || []).forEach((sub) => {
+    const norm = sub.subjectName.trim().toLowerCase();
+    const matched = (sub.subjectId && gradeBySubjectId.get(String(sub.subjectId))) || gradeByNormName.get(norm) || null;
+    merged.set(norm, {
+      subjectKey: matched ? String(matched.subjectId || matched.subjectRef?.id || sub.subjectName) : sub.subjectKey,
+      subjectId: matched?.subjectId || sub.subjectId || null,
+      subjectName: sub.subjectName,
+      courseCode: matched?.classRef?.subject || 'General',
+      percentage: matched ? matched.percentage : null,
+      isComplete: matched ? matched.isComplete : false,
+      marks: matched ? matched.marks : null,
+      gradeId: matched?._id || null,
+    });
+  });
+
+  (mappedGrades || []).forEach((g) => {
+    const subjectName = String(g.subject || g.subjectRef?.name || g.classRef?.subject || '').trim();
+    if (!subjectName) return;
+    const norm = subjectName.toLowerCase();
+    if (!merged.has(norm)) {
+      merged.set(norm, {
+        subjectKey: String(g.subjectId || g.subjectRef?.id || subjectName),
+        subjectId: g.subjectId || g.subjectRef?.id || null,
+        subjectName,
+        courseCode: g.classRef?.subject || 'General',
+        percentage: g.percentage,
+        isComplete: g.isComplete,
+        marks: g.marks || null,
+        gradeId: g._id || null,
+      });
+    }
+  });
+
+  return Array.from(merged.values());
 };
 
 const normalizePortalMarks = (grade) => {
@@ -1043,11 +1037,11 @@ const getParentPortalStats = async (req, res) => {
           _count: true
         });
 
-        const [gradingStructure, assignedSubjectsCount, grades, fees, attendanceRecords] = await Promise.all([
+        const [gradingStructure, enrolledSubjects, grades, fees, attendanceRecords] = await Promise.all([
           effectiveYearId && prisma.gradingStructure?.findFirst
             ? resolveGradingStructure(prisma, { academicYearId: effectiveYearId, branchId: childStudent.branchId || null }).catch(() => null)
             : Promise.resolve(null),
-          resolveChildAssignedSubjectCount(childStudent, effectiveYearId),
+          resolveEnrolledSubjectsForStudent(prisma, childStudent, effectiveYearId),
           prisma.grade.findMany({
             where: {
               studentId: childStudent.id,
@@ -1071,7 +1065,7 @@ const getParentPortalStats = async (req, res) => {
               class: { select: { id: true, name: true, subject: true, stream: true } }
             },
             orderBy: { updatedAt: 'desc' },
-            take: 20
+            take: 100
           }),
           prisma.fee.findMany({
             where: { studentId: childStudent.id },
@@ -1140,6 +1134,9 @@ const getParentPortalStats = async (req, res) => {
           };
         });
 
+        const subjects = buildChildSubjectsSummary(enrolledSubjects, mappedGrades);
+        const assignedSubjectsCount = enrolledSubjects.length;
+
         const allAssessmentsComplete =
           mappedGrades.length > 0 &&
           (assignedSubjectsCount > 0 ? mappedGrades.length >= assignedSubjectsCount : true) &&
@@ -1166,6 +1163,7 @@ const getParentPortalStats = async (req, res) => {
             user: childStudent.user ? { ...childStudent.user, _id: childStudent.user.id } : null
           },
           grades: mappedGrades,
+          subjects,
           assignedSubjectsCount,
           allAssessmentsComplete,
           fees: mappedFees,

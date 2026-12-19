@@ -8,7 +8,7 @@ const { getAdminBranchScope, hasAdminBranchAccess } = require('../utils/branchAu
 const { createActivationToken, buildActivationUrl } = require('../utils/activationToken');
 const { sendSafeError } = require('../utils/errorHandler');
 const { bumpUserSessionVersion } = require('../utils/sessionRevocation');
-const { resolveGradingStructure, isGradeComplete } = require('../utils/gradingStructure');
+const { resolveGradingStructure, isGradeComplete, cleanGradeName, resolveEnrolledSubjectsForStudent } = require('../utils/gradingStructure');
 
 const resolveGradeSubjectName = (grade) => {
   if (!grade) return 'Subject';
@@ -277,12 +277,7 @@ const resolveClassNameFromGrade = (grade) => {
   return gradeText ? `Class ${gradeText}` : 'Class 1';
 };
 
-const cleanGradeName = (name) => {
-  return String(name || '')
-    .toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/grade|class/g, '');
-};
+// cleanGradeName imported from ../utils/gradingStructure
 
 // Fee rules and class names are configured with slightly different labels
 // ("Class 5" vs "Grade 5"). Match on the numeric level when present, and fall
@@ -1082,70 +1077,6 @@ const getStudents = async (req, res) => {
   }
 };
 
-const resolveEnrolledSubjectsForStudent = async (student, academicYearId) => {
-  const activeEnrollment = (student.enrollments || []).find((entry) => entry.academicYearId === academicYearId) || null;
-  const gradeLevel = activeEnrollment?.grade || student.grade || '';
-  const cleanStudentGrade = cleanGradeName(gradeLevel);
-  const classId = activeEnrollment?.section?.classId || null;
-  const className = activeEnrollment?.section?.class?.name || gradeLevel || null;
-
-  const [classSubjects, branchSubjects, timetableRows] = await Promise.all([
-    classId && prisma.classSubject?.findMany
-      ? prisma.classSubject.findMany({
-          where: { classId },
-          include: { subject: { select: { id: true, name: true } } },
-        }).catch(() => [])
-      : Promise.resolve([]),
-    cleanStudentGrade && prisma.subject?.findMany
-      ? prisma.subject.findMany({
-          where: student.branchId
-            ? { OR: [{ branchId: student.branchId }, { branchId: null }] }
-            : {},
-          select: { id: true, name: true, gradesOffered: true },
-        }).catch(() => [])
-      : Promise.resolve([]),
-    classId && prisma.timetable?.findMany
-      ? prisma.timetable.findMany({
-          where: {
-            classId,
-            academicYearId,
-            subjectId: { not: null },
-          },
-          include: { subject: { select: { id: true, name: true } } },
-        }).catch(() => [])
-      : Promise.resolve([]),
-  ]);
-
-  const byKey = new Map();
-  const addSubject = (subj) => {
-    if (!subj?.name) return;
-    const norm = subj.name.trim().toLowerCase();
-    if (!norm) return;
-    if (!byKey.has(norm)) {
-      byKey.set(norm, {
-        subjectKey: String(subj.id || subj.name.trim()),
-        subjectId: subj.id || null,
-        subjectName: subj.name.trim(),
-        classId,
-        className,
-      });
-    }
-  };
-
-  (classSubjects || []).forEach((cs) => addSubject(cs.subject));
-  (branchSubjects || []).forEach((s) => {
-    const offered = Array.isArray(s.gradesOffered) ? s.gradesOffered : [];
-    const matchesGrade = offered.some((g) => {
-      const cleanOffered = cleanGradeName(g);
-      return cleanOffered && cleanOffered === cleanStudentGrade;
-    });
-    if (matchesGrade) addSubject(s);
-  });
-  (timetableRows || []).forEach((t) => addSubject(t.subject));
-
-  return Array.from(byKey.values());
-};
-
 const getStudentSubjectSummaries = async (req, res) => {
   try {
     const resolved = await resolvePortalStudent(req);
@@ -1237,7 +1168,7 @@ const getStudentSubjectSummaries = async (req, res) => {
       }
     });
 
-    const enrolledSubjects = await resolveEnrolledSubjectsForStudent(student, selectedYear.id);
+    const enrolledSubjects = await resolveEnrolledSubjectsForStudent(prisma, student, selectedYear.id);
     enrolledSubjects.forEach((sub) => {
       const normKey = sub.subjectName.trim().toLowerCase();
       if (!subjectMap.has(normKey)) {
@@ -1320,7 +1251,7 @@ const getStudentSubjectResults = async (req, res) => {
     });
 
     if (!subjectGrades.length) {
-      const enrolledSubjects = await resolveEnrolledSubjectsForStudent(student, selectedYear.id);
+      const enrolledSubjects = await resolveEnrolledSubjectsForStudent(prisma, student, selectedYear.id);
       const matchedEnrolled = enrolledSubjects.find(
         (sub) =>
           sub.subjectKey === decodedSubjectKey ||

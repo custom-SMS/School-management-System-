@@ -4,7 +4,7 @@ import ParentLayout from '../../components/ParentLayout';
 import { useParentChildren } from '../../hooks/useParentChildren';
 import axios from '../../api/axios';
 import { useLanguage } from '../../context/LanguageContext';
-import { summarizeChildGrades } from '../../utils/gradeCompleteness';
+import { getChildSubjectRows, summarizeChildGrades } from '../../utils/gradeCompleteness';
 
 const etb = (n) => new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n || 0));
 
@@ -20,7 +20,8 @@ export default function ParentDashboard() {
   const fees = selectedChild?.fees || [];
   const attendance = selectedChild?.attendance || [];
 
-  const { grades, avgExact } = summarizeChildGrades(selectedChild);
+  const { avgExact } = summarizeChildGrades(selectedChild);
+  const subjectRows = getChildSubjectRows(selectedChild);
   const avgGrade = avgExact != null ? Math.round(avgExact) : null;
   const gpa = avgGrade != null ? (avgGrade / 100 * 4).toFixed(2) : null;
   const passStatus = avgGrade != null ? (avgGrade >= gradingSettings.passMark ? 'Pass' : 'Fail') : null;
@@ -136,16 +137,16 @@ export default function ParentDashboard() {
                 <h2 className="text-base font-bold text-[#203e4f]">{t('recentGrades')}</h2>
                 <Link to="/parent/academics" className="text-xs font-bold text-[#3b6b82] hover:underline">{t('viewAll')}</Link>
               </div>
-              <div className="divide-y divide-[#edf3f6]">
-                {grades.slice(0, 5).map((g) => (
-                  <div key={g._id} className="flex items-center justify-between py-3">
-                    <span className="text-xs font-bold text-[#203e4f]">{g.subject}</span>
+              <div className="max-h-72 divide-y divide-[#edf3f6] overflow-y-auto pr-1">
+                {subjectRows.map((sub) => (
+                  <div key={sub.id} className="flex items-center justify-between py-3">
+                    <span className="text-xs font-bold text-[#203e4f]">{sub.subjectName}</span>
                     <span className="text-xs font-extrabold text-[#3b6b82]">
-                      {g.percentage != null && Number(g.percentage) > 0 ? `${Number(g.percentage).toFixed(0)}%` : '-'}
+                      {sub.percentage != null && Number(sub.percentage) > 0 ? `${Number(sub.percentage).toFixed(0)}%` : '-'}
                     </span>
                   </div>
                 ))}
-                {grades.length === 0 && <p className="py-8 text-center text-xs text-[#66889a]">{t('noGrades')}</p>}
+                {subjectRows.length === 0 && <p className="py-8 text-center text-xs text-[#66889a]">{t('noGrades')}</p>}
               </div>
             </section>
 
