@@ -31,18 +31,11 @@ const invalidateClassroomsCache = async () => {
   }
 };
 
-const isGradeSubmissionOpen = async () => {
-  try {
-    const row = await prisma.systemSetting.findUnique({ where: { key: 'grading' } });
-    return Boolean(row?.value?.gradeSubmissionOpen);
-  } catch {
-    return false;
-  }
-};
 const {
   resolveRequestedBranchId,
   validateTargetBranchAccess,
   resolveGradingStructure,
+  isSubmissionWindowOpen,
 } = require('../utils/gradingStructure');
 
 const getSelectedYear = async (req, branchId = null) => {
@@ -1024,7 +1017,7 @@ const saveGrades = async (req, res) => {
 
     // SuperAdmin controls when teachers are allowed to publish grades to homeroom
     if (submitToHomeroom && !histCheck.reason && req.user?.role !== 'SuperAdmin') {
-      const submissionOpen = await isGradeSubmissionOpen();
+      const submissionOpen = await isSubmissionWindowOpen(prisma, 'gradeSubmissionOpen');
       if (!submissionOpen) {
         return res.status(403).json({
           message: 'Grade submission is currently closed by the Super Admin.',
@@ -1132,7 +1125,7 @@ const saveGrades = async (req, res) => {
       let total = 0;
       for (const comp of gradingComponents) {
         const raw = marks[comp.name];
-        if (raw === null || raw === undefined || raw === '' || Number(raw) === 0) {
+        if (raw === null || raw === undefined || raw === '') {
           componentScores[comp.name] = null;
           continue;
         }
@@ -1355,7 +1348,7 @@ const recallGrades = async (req, res) => {
       if (!authorization.ok) {
         return res.status(authorization.status).json({ message: authorization.message });
       }
-      const submissionOpen = await isGradeSubmissionOpen();
+      const submissionOpen = await isSubmissionWindowOpen(prisma, 'gradeSubmissionOpen');
       if (!submissionOpen) {
         return res.status(403).json({
           message: 'Grade submission is currently closed by the Super Admin. Recall is unavailable.',

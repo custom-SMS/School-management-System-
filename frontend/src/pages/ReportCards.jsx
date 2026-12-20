@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useContext, useRef } from 'react';
 import { showConfirmDialog, showDangerConfirmDialog, showPromptDialog } from '../utils/sweetAlert';
 import axios from '../api/axios';
 import AdminLayout from '../components/AdminLayout';
+import SuperAdminLayout from '../components/SuperAdminLayout';
 import { toast } from 'react-toastify';
 import { useSettings } from '../hooks/useSettings';
 import { printReportCard } from '../utils/printReportCard';
@@ -24,7 +25,7 @@ const WORKFLOW_LABELS = {
 function WorkflowBadge({ status }) {
   const { label, cls } = WORKFLOW_LABELS[status] || WORKFLOW_LABELS.Draft;
   return (
-    <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${cls}`}>{label}</span>
+    <span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${cls}`}>{label}</span>
   );
 }
 
@@ -332,6 +333,39 @@ export default function ReportCards() {
     }
   };
 
+  const recallableFromAdminCards = useMemo(
+    () => (Array.isArray(classCards) ? classCards.filter((rc) => ['BranchAdminReview', 'AdminReview'].includes(rc.workflowStatus)) : []),
+    [classCards],
+  );
+
+  const handleRecallFromAdmin = async (cards, targetLabel) => {
+    if (!isSuperAdmin || !Array.isArray(cards) || cards.length === 0) return;
+    const { isConfirmed } = await showDangerConfirmDialog({
+      title: 'Recall Report Cards to Homeroom?',
+      text: `Return ${cards.length} submitted report card(s) for ${targetLabel} back to Homeroom Review so the homeroom teacher can edit and resubmit?`,
+      confirmButtonText: `Yes, Recall ${cards.length} Card(s)`,
+    });
+    if (!isConfirmed) return;
+
+    setBusy(cards.length === 1 ? `recall:${cards[0].id}` : 'recall-all');
+    try {
+      const res = await axios.post('/report-cards/recall-from-admin', {
+        reportCardIds: cards.map((c) => c.id),
+      });
+      showToast(res.data?.message || 'Report cards recalled to Homeroom Review.');
+      if (effectiveTargetId && selectedYear) {
+        const params = selectedSemesterId ? `?semesterId=${selectedSemesterId}` : '';
+        const r = await axios.get(`/report-cards/class/${effectiveTargetId}/${selectedYear}${params}`);
+        setClassCards(Array.isArray(r.data) ? r.data : []);
+      }
+      if (preview && selectedStudent) loadPreview(selectedStudent);
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to recall report cards.', 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
   // ── Preview ────────────────────────────────────────────────────────────────
   const loadPreview = async (studentId) => {
     setPreview(null);
@@ -459,9 +493,10 @@ export default function ReportCards() {
   const inputClass = 'w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-gray-400 focus:bg-white focus:ring-4 focus:ring-gray-500/10';
   const card = preview?.reportCard;
   const grades = preview?.grades || [];
+  const Layout = isSuperAdmin ? SuperAdminLayout : AdminLayout;
 
   return (
-    <AdminLayout pageTitle="Report Cards">
+    <Layout pageTitle="Report Cards">
       <div className="mb-6">
         <h2 className="text-2xl font-black tracking-tight text-slate-900">Report Cards</h2>
         <p className="text-sm font-medium text-slate-500">
@@ -604,6 +639,18 @@ export default function ReportCards() {
           </div>
           {/* Class & Section selectors */}
           <div className="flex flex-wrap items-center gap-3">
+            {isSuperAdmin && recallableFromAdminCards.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleRecallFromAdmin(recallableFromAdminCards, currentClass?.name || 'this class')}
+                disabled={busy === 'recall-all'}
+                className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+              >
+                {busy === 'recall-all'
+                  ? 'Recalling…'
+                  : `Recall ${recallableFromAdminCards.length} to Homeroom`}
+              </button>
+            )}
             {/* Class / Grade Selector */}
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Grade:</span>
@@ -659,32 +706,34 @@ export default function ReportCards() {
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-4 py-3">Student</th>
-                  <th className="px-4 py-3 text-center">Avg</th>
-                  <th className="px-4 py-3 text-center">Rank</th>
-                  <th className="px-4 py-3 text-center">Attendance</th>
-                  <th className="px-4 py-3 text-center">Conduct</th>
-                  <th className="px-4 py-3 text-center">Promotion</th>
-                  <th className="px-4 py-3 text-center">Status</th>
-                  <th className="px-4 py-3 text-center">Action</th>                </tr>
+                  <th className="px-3 py-3">Student</th>
+                  <th className="px-3 py-3 text-center">Avg</th>
+                  <th className="px-3 py-3 text-center">Rank</th>
+                  <th className="px-3 py-3 text-center">Attendance</th>
+                  <th className="px-3 py-3 text-center">Conduct</th>
+                  <th className="px-3 py-3 text-center">Promotion</th>
+                  <th className="px-3 py-3 text-center">Status</th>
+                  <th className="px-3 py-3 text-center">Workflow</th>
+                  <th className="px-3 py-3 text-center">Action</th>
+                </tr>
               </thead>
               <tbody className="divide-y divide-slate-50">
                 {Array.isArray(classCards) && classCards.map((rc) => (
                   <tr key={rc.id} className="hover:bg-slate-50 transition">
-                    <td className="px-4 py-3 font-semibold text-slate-900">
+                    <td className="px-3 py-3 font-semibold text-slate-900">
                       {rc.student?.user?.name || '—'}
                       <div className="text-xs font-normal text-slate-400">{rc.student?.studentId}</div>
                     </td>
-                    <td className="px-4 py-3 text-center font-bold">{rc.averageScore != null ? `${rc.averageScore}%` : 'Incomplete'}</td>
-                    <td className="px-4 py-3 text-center">{rc.rank ? `${rc.rank}/${classCards.length}` : '—'}</td>
-                    <td className="px-4 py-3 text-center">
+                    <td className="px-3 py-3 text-center font-bold">{rc.averageScore != null ? `${rc.averageScore}%` : 'Incomplete'}</td>
+                    <td className="px-3 py-3 text-center">{rc.rank ? `${rc.rank}/${classCards.length}` : '—'}</td>
+                    <td className="px-3 py-3 text-center">
                       <div>{rc.attendancePercentage}%</div>
                       <div className="text-[10px] text-slate-400">
                         P:{rc.attendancePresent} A:{rc.attendanceAbsent} L:{rc.attendanceLate}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-center text-xs">{rc.conductGrade || '—'}</td>
-                    <td className="px-4 py-3 text-center">
+                    <td className="px-3 py-3 text-center text-xs">{rc.conductGrade || '—'}</td>
+                    <td className="px-3 py-3 text-center">
                       <span className={`text-xs font-semibold ${rc.promotionStatus === 'Promoted' ? 'text-emerald-700'
                         : rc.promotionStatus === 'Not Promoted' ? 'text-rose-600'
                           : rc.promotionStatus === 'Conditional Promotion' ? 'text-amber-600'
@@ -693,13 +742,33 @@ export default function ReportCards() {
                         {rc.promotionStatus || 'Pending'}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-center">
-                      <span className={`text-xs font-bold ${rc.status === 'Pass' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                    <td className="px-3 py-3 text-center">
+                      <span className={`text-xs font-bold ${
+                        rc.status === 'Pass'
+                          ? 'text-emerald-700'
+                          : rc.status === 'Incomplete'
+                            ? 'text-amber-600'
+                            : 'text-rose-600'
+                      }`}>
                         {rc.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-center">
+                    <td className="px-3 py-3 text-center">
+                      <WorkflowBadge status={rc.workflowStatus} />
+                    </td>
+                    <td className="px-3 py-3 text-center">
                       <div className="flex items-center justify-center gap-1.5">
+                        {isSuperAdmin && ['BranchAdminReview', 'AdminReview'].includes(rc.workflowStatus) && (
+                          <button
+                            type="button"
+                            title="Recall back to Homeroom Review"
+                            disabled={busy === `recall:${rc.id}`}
+                            onClick={() => handleRecallFromAdmin([rc], rc.student?.user?.name || 'student')}
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 transition disabled:opacity-50"
+                          >
+                            {busy === `recall:${rc.id}` ? '…' : 'Recall'}
+                          </button>
+                        )}
                         <button
                           title="Download PDF"
                           onClick={() => handlePrintSingleClassCard(rc)}
@@ -1024,6 +1093,6 @@ export default function ReportCards() {
           )}
         </div>
       </div>
-    </AdminLayout>
+    </Layout>
   );
 }

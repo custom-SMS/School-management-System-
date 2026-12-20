@@ -142,7 +142,7 @@ export default function ParentDashboard() {
                   <div key={sub.id} className="flex items-center justify-between py-3">
                     <span className="text-xs font-bold text-[#203e4f]">{sub.subjectName}</span>
                     <span className="text-xs font-extrabold text-[#3b6b82]">
-                      {sub.percentage != null && Number(sub.percentage) > 0 ? `${Number(sub.percentage).toFixed(0)}%` : '-'}
+                      {sub.percentage != null && Number.isFinite(Number(sub.percentage)) ? `${Number(sub.percentage).toFixed(0)}%` : '-'}
                     </span>
                   </div>
                 ))}

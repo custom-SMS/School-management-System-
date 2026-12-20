@@ -225,7 +225,7 @@ export default function Gradebook() {
         const displayMarks = {};
         components.forEach((c) => {
           const rawVal = savedMarks[c.field];
-          if (rawVal === null || rawVal === undefined || rawVal === '' || Number(rawVal) === 0) {
+          if (rawVal === null || rawVal === undefined || rawVal === '') {
             displayMarks[c.field] = null;
             return;
           }
@@ -322,7 +322,7 @@ export default function Gradebook() {
       const marks = {};
       components.forEach((c) => {
         const raw = r.marks[c.field];
-        marks[c.field] = (raw === '' || raw === null || raw === undefined || Number(raw) === 0) ? null : Number(raw);
+        marks[c.field] = (raw === '' || raw === null || raw === undefined) ? null : Number(raw);
       });
       return { student: r.student._id, marks };
     });
@@ -434,9 +434,12 @@ export default function Gradebook() {
 
   // Analytics
 
-  const totals = rows.map((r) => calcTotal(r.marks));
-
-  const graded = totals.filter((t) => t > 0);
+  const graded = rows
+    .filter((r) => components.some((c) => {
+      const v = r.marks?.[c.field];
+      return v !== null && v !== undefined && v !== '';
+    }))
+    .map((r) => calcTotal(r.marks));
 
   const classAvg = graded.length ? (graded.reduce((a, b) => a + b, 0) / graded.length).toFixed(1) : '0.0';
 
@@ -638,7 +641,7 @@ export default function Gradebook() {
 
                                 type="number" min="0"
 
-                                value={row.marks[c.field] === null || row.marks[c.field] === undefined || row.marks[c.field] === 0 ? '' : row.marks[c.field]}
+                                value={row.marks[c.field] === null || row.marks[c.field] === undefined ? '' : row.marks[c.field]}
 
                                 placeholder="-"
 

@@ -324,4 +324,23 @@ describe('Settings & Per-Branch Grading Structure', () => {
       expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     });
   });
+
+  it('allows SuperAdmin to toggle Homeroom Report Card Submission Window in Settings', async () => {
+    renderWithQuery(<Settings />);
+    fireEvent.click(screen.getByRole('button', { name: /Grading/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Homeroom Report Card Submission Window')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Homeroom Submission' }));
+
+    await waitFor(() => {
+      expect(axios.put).toHaveBeenCalledWith('/settings', {
+        grading: { homeroomSubmissionOpen: true },
+      });
+    });
+
+    expect(screen.getByRole('button', { name: 'Close Homeroom Submission' })).toBeInTheDocument();
+  });
 });

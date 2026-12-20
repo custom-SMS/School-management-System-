@@ -27,7 +27,7 @@ const resolveGradeCourseCode = (grade) => {
 const normalizeNumeric = (value) => {
   if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
-  if (!Number.isFinite(num) || num === 0) return null;
+  if (!Number.isFinite(num) || num < 0) return null;
   return num;
 };
 
