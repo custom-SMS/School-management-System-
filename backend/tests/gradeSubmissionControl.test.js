@@ -24,6 +24,7 @@ jest.mock('../prisma', () => ({
     findUnique: jest.fn(),
   },
   enrollment: {
+    findFirst: jest.fn(),
     findMany: jest.fn(),
   },
   student: {
@@ -40,6 +41,7 @@ jest.mock('../prisma', () => ({
   },
   reportCard: {
     findMany: jest.fn(),
+    updateMany: jest.fn(),
   },
   auditLog: {
     create: jest.fn(),
@@ -281,5 +283,126 @@ describe('Grade Submission Control & Recall API', () => {
         approvedById: null,
       },
     });
+  });
+
+  it('blocks homeroom teacher from submitting report cards when homeroomSubmissionOpen is false', async () => {
+    const cookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.systemSetting.findUnique.mockResolvedValue({
+      key: 'grading',
+      value: { passMark: 50, gradeSubmissionOpen: true, homeroomSubmissionOpen: false },
+    });
+
+    const res = await request(app)
+      .post('/api/report-cards/submit-to-admin')
+      .set('Cookie', [cookie])
+      .send({ reportCardIds: ['rc-1'] });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('HOMEROOM_SUBMISSION_CLOSED');
+    expect(prisma.reportCard.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('allows homeroom teacher to submit report cards when homeroomSubmissionOpen is true', async () => {
+    const cookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.systemSetting.findUnique.mockResolvedValue({
+      key: 'grading',
+      value: { passMark: 50, gradeSubmissionOpen: true, homeroomSubmissionOpen: true },
+    });
+    prisma.reportCard.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'rc-1',
+          studentId: VALID_STUDENT_ID,
+          academicYearId: VALID_YEAR_ID,
+          semesterId: VALID_SEM_ID,
+          student: { id: VALID_STUDENT_ID, branchId: 'branch-1' },
+        },
+      ])
+      .mockResolvedValue([]);
+    prisma.enrollment.findFirst.mockResolvedValue({
+      studentId: VALID_STUDENT_ID,
+      academicYearId: VALID_YEAR_ID,
+      section: { id: 'sec-1', classId: VALID_CLASS_ID, homeroomTeacherId: 'teacher-1' },
+    });
+    prisma.grade.updateMany.mockResolvedValue({ count: 1 });
+    prisma.reportCard.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await request(app)
+      .post('/api/report-cards/submit-to-admin')
+      .set('Cookie', [cookie])
+      .send({ reportCardIds: ['rc-1'] });
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.reportCard.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['rc-1'] } },
+      data: { workflowStatus: 'BranchAdminReview' },
+    });
+  });
+
+  it('denies non-SuperAdmin from recalling report cards from Branch Admin (403)', async () => {
+    const adminCookie = createAuthCookie({
+      _id: 'user-branch-admin',
+      role: 'Admin',
+      scopeType: 'BranchAdmin',
+      branchId: 'branch-1',
+    });
+
+    const res = await request(app)
+      .post('/api/report-cards/recall-from-admin')
+      .set('Cookie', [adminCookie])
+      .send({ reportCardIds: ['rc-1'] });
+
+    expect(res.statusCode).toBe(403);
+    expect(prisma.reportCard.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('allows SuperAdmin to recall BranchAdminReview report cards back to HomeroomReview', async () => {
+    const superCookie = createAuthCookie({
+      _id: 'user-superadmin',
+      role: 'SuperAdmin',
+    });
+    prisma.reportCard.findMany.mockResolvedValueOnce([
+      { id: 'rc-1', workflowStatus: 'BranchAdminReview', published: false },
+      { id: 'rc-2', workflowStatus: 'AdminReview', published: false },
+    ]);
+    prisma.reportCard.updateMany.mockResolvedValueOnce({ count: 2 });
+
+    const res = await request(app)
+      .post('/api/report-cards/recall-from-admin')
+      .set('Cookie', [superCookie])
+      .send({ reportCardIds: ['rc-1', 'rc-2'], reason: 'Needs remark correction' });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.recalledCount).toBe(2);
+    expect(prisma.reportCard.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['rc-1', 'rc-2'] } },
+      data: { workflowStatus: 'HomeroomReview', published: false },
+    });
+  });
+
+  it('requires unpublishing first when SuperAdmin tries to recall Published report cards (409)', async () => {
+    const superCookie = createAuthCookie({
+      _id: 'user-superadmin',
+      role: 'SuperAdmin',
+    });
+    prisma.reportCard.findMany.mockResolvedValueOnce([
+      { id: 'rc-1', workflowStatus: 'Published', published: true },
+    ]);
+
+    const res = await request(app)
+      .post('/api/report-cards/recall-from-admin')
+      .set('Cookie', [superCookie])
+      .send({ reportCardIds: ['rc-1'] });
+
+    expect(res.statusCode).toBe(409);
+    expect(prisma.reportCard.updateMany).not.toHaveBeenCalled();
   });
 });

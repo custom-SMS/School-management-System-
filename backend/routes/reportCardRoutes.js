@@ -13,6 +13,7 @@ const {
   updateReportComments,
   updateHomeroomReview,
   submitToAdmin,
+  recallFromAdmin,
   setPromotionStatus,
   getReportCardsByClass,
   upsertHomeroomReview,
@@ -35,6 +36,9 @@ router.post('/unpublish', verifyToken, checkScope({ allowedScopes: ['SchoolAdmin
 
 // Homeroom teacher: bulk submit to Admin
 router.post('/submit-to-admin', verifyToken, checkRole(['SuperAdmin', 'Admin', 'Teacher']), injectBranchFilter, sensitiveLimiter, invalidateResource('report-cards'), submitToAdmin);
+
+// SuperAdmin: recall submitted report cards from Branch Admin back to Homeroom Review
+router.post('/recall-from-admin', verifyToken, checkRole(['SuperAdmin']), invalidateResource('report-cards'), recallFromAdmin);
 
 // Get report cards by class (Teacher/Admin/SuperAdmin)
 // MUST be before /:studentId/:academicYearId to avoid route conflict

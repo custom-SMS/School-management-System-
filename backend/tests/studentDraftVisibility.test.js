@@ -84,9 +84,9 @@ describe('Student & Parent Draft Mark Visibility (Dynamic Components & Branch Ye
     final: 0,
     componentScores: {
       Test1: 10,
-      Midterm_1: 0,
-      'Class participation, exercisebook': 0,
-      Final: 0,
+      Midterm_1: null,
+      'Class participation, exercisebook': null,
+      Final: null,
     },
     total: 10,
     percentage: 10,
@@ -276,6 +276,43 @@ describe('Student & Parent Draft Mark Visibility (Dynamic Components & Branch Ye
     expect(completedParentRes.statusCode).toBe(200);
     expect(completedParentRes.body.children[0].grades[0].isComplete).toBe(true);
     expect(completedParentRes.body.children[0].allAssessmentsComplete).toBe(true);
+  });
+
+  it('treats explicit 0 score as graded (0) while keeping null unfilled components as null (-)', async () => {
+    prisma.grade.findMany.mockResolvedValue([
+      {
+        ...draftGradeRecord,
+        componentScores: {
+          Test1: 5,
+          Midterm_1: 0,
+          'Class participation, exercisebook': null,
+          Final: null,
+        },
+        total: 5,
+        percentage: 5,
+      },
+    ]);
+
+    const studentCookie = createAuthCookie({
+      _id: 'user-student-1',
+      role: 'Student',
+      branchId: BRANCH_1_ID,
+    });
+
+    const detailRes = await request(app)
+      .get(`/api/students/me/subjects/Chemistry/results?semesterId=${VALID_SEM_ID}`)
+      .set('x-no-cache', '1')
+      .set('Cookie', [studentCookie]);
+
+    expect(detailRes.statusCode).toBe(200);
+    const midtermRow = detailRes.body.assessments.find((a) => a.name === 'Midterm_1');
+    expect(midtermRow.score).toBe(0);
+    expect(midtermRow.percentage).toBe(0);
+    const finalRow = detailRes.body.assessments.find((a) => a.name === 'Final');
+    expect(finalRow.score).toBeNull();
+    expect(finalRow.percentage).toBeNull();
+    expect(detailRes.body.summary.totalMarks).toBe(5);
+    expect(detailRes.body.summary.maxTotal).toBe(45);
   });
 
   it('returns null score and percentage for unfilled components instead of 0', async () => {

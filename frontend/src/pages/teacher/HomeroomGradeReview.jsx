@@ -3,8 +3,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from '../../api/axios';
 import TeacherLayout from '../../components/TeacherLayout';
 import { toast } from 'react-toastify';
-import { showConfirmDialog } from '../../utils/sweetAlert';
+import { showConfirmDialog, showDangerConfirmDialog } from '../../utils/sweetAlert';
 import { useBranch } from '../../hooks/useBranch';
+import { useAuth } from '../../hooks/useAuth';
+import { useSubmissionWindows } from '../../hooks/useSubmissionWindows';
+import SubmissionClosedBanner from '../../components/SubmissionClosedBanner';
 import { printReportCard } from '../../utils/printReportCard';
 import {
   useActiveYearQuery,
@@ -305,6 +308,9 @@ export default function HomeroomGradeReview() {
   const navigate = useNavigate();
   const classId = params.get('classId');
   const { activeSemester, selectedBranchId } = useBranch();
+  const { user } = useAuth();
+  const { homeroomSubmissionOpen, loaded: submissionStatusLoaded } = useSubmissionWindows();
+  const canSubmitToAdmin = homeroomSubmissionOpen || user?.role === 'SuperAdmin' || user?.role === 'Admin';
 
   // ─── React Query: all data fetched in parallel, cached ─────────────────────
   const { data: activeYear } = useActiveYearQuery();
@@ -329,6 +335,7 @@ export default function HomeroomGradeReview() {
   const [edits, setEdits] = useState({});
   const [savingStudentId, setSavingStudentId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [recalling, setRecalling] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
 
@@ -455,6 +462,10 @@ export default function HomeroomGradeReview() {
   }, [studentMap, edits, activeYear, activeSemester, classId, invalidateHomeroom]);
 
   const handleSubmitToAdmin = async () => {
+    if (!canSubmitToAdmin) {
+      toast.error('Report card submission to Branch Admin is currently closed by the Super Admin.');
+      return;
+    }
     const rcIds = studentOrder.map((sid) => studentMap[sid]?.rc?.id).filter(Boolean);
     if (rcIds.length === 0) {
       toast.error('No saved student reviews to submit. Approve & Save each student first.');
@@ -478,6 +489,36 @@ export default function HomeroomGradeReview() {
       toast.error(err.response?.data?.message || 'Failed to submit to Branch Admin.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const submittedRcIds = useMemo(
+    () =>
+      studentOrder
+        .map((sid) => studentMap[sid]?.rc)
+        .filter((rc) => rc?.id && ['BranchAdminReview', 'AdminReview'].includes(rc.workflowStatus))
+        .map((rc) => rc.id),
+    [studentOrder, studentMap],
+  );
+
+  const handleRecallFromAdmin = async () => {
+    if (user?.role !== 'SuperAdmin' || submittedRcIds.length === 0) return;
+    const { isConfirmed } = await showDangerConfirmDialog({
+      title: 'Recall Submitted Report Cards?',
+      text: `Return ${submittedRcIds.length} submitted report card(s) from Branch Admin back to Homeroom Review?`,
+      confirmButtonText: `Yes, Recall ${submittedRcIds.length} Card(s)`,
+    });
+    if (!isConfirmed) return;
+
+    setRecalling(true);
+    try {
+      const res = await axios.post('/report-cards/recall-from-admin', { reportCardIds: submittedRcIds });
+      toast.success(res.data?.message || 'Report cards recalled to Homeroom Review.');
+      invalidateHomeroom(classId);
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to recall report cards.');
+    } finally {
+      setRecalling(false);
     }
   };
 
@@ -523,30 +564,53 @@ export default function HomeroomGradeReview() {
           </div>
 
           {studentOrder.length > 0 && (
-            <button
-              onClick={handleSubmitToAdmin}
-              disabled={submitting}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#203e4f] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#172d3a] disabled:opacity-40"
-            >
-              {submitting ? (
-                <>
-                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-400 border-t-white" />
-                  Submitting…
-                </>
-              ) : (
-                <>
-                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-                  </svg>
-                  Submit All to Branch Admin
-                </>
+            <div className="flex flex-wrap items-center gap-2">
+              {user?.role === 'SuperAdmin' && submittedRcIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRecallFromAdmin}
+                  disabled={recalling}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-40"
+                >
+                  {recalling ? 'Recalling…' : `Recall ${submittedRcIds.length} from Branch Admin`}
+                </button>
               )}
-            </button>
+              <button
+                onClick={handleSubmitToAdmin}
+                disabled={submitting || !canSubmitToAdmin}
+                title={!canSubmitToAdmin ? 'Report card submission to Branch Admin is currently closed by the Super Admin' : undefined}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#203e4f] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#172d3a] disabled:opacity-40"
+              >
+                {submitting ? (
+                  <>
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-400 border-t-white" />
+                    Submitting…
+                  </>
+                ) : (
+                  <>
+                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+                    </svg>
+                    Submit All to Branch Admin
+                  </>
+                )}
+              </button>
+            </div>
           )}
         </div>
       </div>
 
       {/* Stats */}
+      {submissionStatusLoaded && !canSubmitToAdmin && (
+        <SubmissionClosedBanner
+          message={
+            <>
+              Report card submission to Branch Admin is currently <strong>closed</strong> by the Super Admin. You can still review grades and save conduct remarks, but submitting report cards is disabled until the submission season is opened.
+            </>
+          }
+        />
+      )}
+
       <div className="mb-6 grid grid-cols-3 gap-3">
         {[
           { label: 'Total Students', value: stats.total },

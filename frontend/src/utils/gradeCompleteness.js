@@ -4,7 +4,9 @@
 export function isPortalGradeComplete(grade) {
   if (typeof grade?.isComplete === 'boolean') return grade.isComplete;
   if (grade?.marks && typeof grade.marks === 'object' && Object.keys(grade.marks).length > 0) {
-    return Object.values(grade.marks).every((v) => v !== null && v !== undefined && Number(v) > 0);
+    return Object.values(grade.marks).every(
+      (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0
+    );
   }
   return grade?.percentage != null && Number.isFinite(Number(grade.percentage));
 }

@@ -3,6 +3,16 @@ const { getActiveAcademicYear, resolveYearFromRequest } = require('../utils/acad
 const { sendSafeError } = require('../utils/errorHandler');
 const { resolveGradingStructure, isGradeComplete, resolveEnrolledSubjectsForStudent } = require('../utils/gradingStructure');
 
+const hasTeacherAssignmentSectionId = (() => {
+  try {
+    const { Prisma } = require('@prisma/client');
+    const ta = Prisma?.dmmf?.datamodel?.models?.find((m) => m.name === 'TeacherAssignment');
+    return Boolean(ta?.fields?.some((f) => f.name === 'sectionId'));
+  } catch {
+    return false;
+  }
+})();
+
 const buildChildSubjectsSummary = (enrolledSubjects, mappedGrades) => {
   const gradeByNormName = new Map();
   const gradeBySubjectId = new Map();
@@ -66,13 +76,15 @@ const normalizePortalMarks = (grade) => {
     Object.entries(source).map(([k, v]) => {
       if (v === null || v === undefined || v === '') return [k, null];
       const n = Number(v);
-      return [k, !Number.isFinite(n) || n === 0 ? null : n];
+      return [k, !Number.isFinite(n) || n < 0 ? null : n];
     }),
   );
 };
 
 const hasAnyFilledPortalMark = (marks) =>
-  Object.values(marks || {}).some((v) => v !== null && v !== undefined && Number(v) > 0);
+  Object.values(marks || {}).some(
+    (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0,
+  );
 
 const normalizeClassLabel = (value) => {
   const label = String(value ?? '').trim();
@@ -602,7 +614,7 @@ const getTeacherPortalStats = async (req, res) => {
         select: {
           id: true,
           classId: true,
-          sectionId: true,
+          ...(hasTeacherAssignmentSectionId ? { sectionId: true } : {}),
           subjectId: true,
           assignmentType: true,
           class: {
@@ -1326,29 +1338,7 @@ const getSuperAdminStats = async (req, res) => {
       _count: { _all: true }
     });
 
-    const normalizePortalMarks = (grade) => {
-  const source = grade.componentScores && typeof grade.componentScores === 'object'
-    ? grade.componentScores
-    : {
-        quiz: grade.quiz,
-        assignment: grade.assignment,
-        test: grade.test,
-        midterm: grade.midterm,
-        final: grade.final,
-      };
-  return Object.fromEntries(
-    Object.entries(source).map(([k, v]) => {
-      if (v === null || v === undefined || v === '') return [k, null];
-      const n = Number(v);
-      return [k, !Number.isFinite(n) || n === 0 ? null : n];
-    }),
-  );
-};
-
-const hasAnyFilledPortalMark = (marks) =>
-  Object.values(marks || {}).some((v) => v !== null && v !== undefined && Number(v) > 0);
-
-const normalizeClassLabel = (value) => {
+    const normalizeClassLabel = (value) => {
       const label = String(value ?? '').trim();
       if (!label) return 'Unassigned';
       return label.replace(/^(\w)/u, (c) => c.toUpperCase())

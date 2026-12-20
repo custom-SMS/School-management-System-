@@ -32,6 +32,7 @@ const DEFAULTS = {
     gpaEnabled: false,
     passMark: 50,
     gradeSubmissionOpen: false,
+    homeroomSubmissionOpen: false,
   },
 };
 

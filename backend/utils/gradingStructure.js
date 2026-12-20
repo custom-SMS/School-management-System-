@@ -142,7 +142,7 @@ async function resolveGradingPassMark(prisma, { academicYearId, branchId = null 
 const isFilledComponentScore = (value) => {
   if (value === null || value === undefined || value === '') return false;
   const num = Number(value);
-  return Number.isFinite(num) && num > 0;
+  return Number.isFinite(num) && num >= 0;
 };
 
 /**
@@ -252,6 +252,19 @@ async function resolveEnrolledSubjectsForStudent(prisma, student, academicYearId
   return Array.from(byKey.values());
 }
 
+/**
+ * Checks whether a SuperAdmin-controlled submission window flag inside
+ * SystemSetting('grading') is currently open. Fails closed (false) on error.
+ */
+async function isSubmissionWindowOpen(prisma, flagName) {
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { key: 'grading' } });
+    return Boolean(row?.value?.[flagName]);
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   normalizeBranchId,
   canManageAllBranches,
@@ -262,4 +275,5 @@ module.exports = {
   isGradeComplete,
   cleanGradeName,
   resolveEnrolledSubjectsForStudent,
+  isSubmissionWindowOpen,
 };

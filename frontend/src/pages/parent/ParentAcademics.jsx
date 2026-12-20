@@ -7,7 +7,7 @@ import { getChildSubjectRows, summarizeChildGrades } from '../../utils/gradeComp
 function buildFallbackAssessments(sub) {
   if (!sub?.marks || typeof sub.marks !== 'object') return [];
   return Object.entries(sub.marks).map(([name, val]) => {
-    const hasVal = val !== null && val !== undefined && Number(val) > 0;
+    const hasVal = val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val)) && Number(val) >= 0;
     return {
       id: name,
       name,
@@ -114,7 +114,7 @@ export default function ParentAcademics() {
                   const assessments = detail?.assessments ?? buildFallbackAssessments(sub);
                   const summary = detail?.summary;
 
-                  const hasScore = sub.percentage != null && Number(sub.percentage) > 0;
+                  const hasScore = sub.percentage != null && Number.isFinite(Number(sub.percentage));
                   const pct = hasScore ? `${Number(sub.percentage).toFixed(0)}%` : '-';
                   const status = sub.isComplete ? 'Completed' : hasScore ? 'In Progress' : 'Pending';
 

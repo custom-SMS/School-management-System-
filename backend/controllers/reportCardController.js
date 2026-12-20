@@ -4,7 +4,46 @@ const { sendNotification } = require('./notificationController');
 const { checkHistoricalAccess } = require('../utils/historicalCorrection');
 const { getAdminBranchScope, isBranchScopedAdmin, hasAdminBranchAccess } = require('../utils/branchAuth');
 const { sendSafeError } = require('../utils/errorHandler');
-const { resolveGradingPassMark } = require('../utils/gradingStructure');
+const {
+  resolveGradingPassMark,
+  resolveGradingStructure,
+  isGradeComplete,
+  cleanGradeName,
+  isSubmissionWindowOpen,
+} = require('../utils/gradingStructure');
+
+const resolveBranchGradingStructureMap = async (academicYearId, studentIds) => {
+  const structureMap = new Map();
+  const studentBranchMap = new Map();
+
+  if (Array.isArray(studentIds) && studentIds.length > 0 && prisma.student?.findMany) {
+    try {
+      const students = await prisma.student.findMany({
+        where: { id: { in: studentIds } },
+        select: { id: true, branchId: true },
+      });
+      (students || []).forEach((s) => studentBranchMap.set(s.id, s.branchId || null));
+    } catch {
+      // Optional in partial mocks
+    }
+  }
+
+  const branchIds = [...new Set([null, ...studentBranchMap.values()])];
+  if (academicYearId && prisma.gradingStructure?.findFirst) {
+    await Promise.all(
+      branchIds.map(async (bId) => {
+        try {
+          const gs = await resolveGradingStructure(prisma, { academicYearId, branchId: bId });
+          structureMap.set(bId, gs || null);
+        } catch {
+          structureMap.set(bId, null);
+        }
+      })
+    );
+  }
+
+  return { studentBranchMap, structureMap };
+};
 
 const normalizeLabel = (value) => String(value ?? '').trim() || 'Unassigned';
 
@@ -117,12 +156,19 @@ const resolveStudentGradeCompleteness = async (academicYearId, semesterId, stude
     }
   });
 
+  const { studentBranchMap, structureMap } = await resolveBranchGradingStructureMap(academicYearId, studentIds);
+
   const studentGradesMap = new Map();
   approvedGrades.forEach(g => {
     const sMap = studentGradesMap.get(g.studentId) || new Map();
     const subjName = g.subjectRef?.name || g.subject;
     if (subjName) {
-      sMap.set(subjName.toLowerCase(), Number(g.percentage != null ? g.percentage : 0));
+      const bId = studentBranchMap.get(g.studentId) ?? null;
+      const structure = structureMap.get(bId) ?? structureMap.get(null) ?? null;
+      sMap.set(subjName.toLowerCase().trim(), {
+        percentage: g.percentage != null ? Number(g.percentage) : null,
+        isComplete: isGradeComplete(g, structure),
+      });
     }
     studentGradesMap.set(g.studentId, sMap);
   });
@@ -141,20 +187,36 @@ const resolveStudentGradeCompleteness = async (academicYearId, semesterId, stude
     }
 
     const sGrades = studentGradesMap.get(sid) || new Map();
+    const uniqueAssigned = [...new Set(assignedList.map((name) => String(name || '').toLowerCase().trim()).filter(Boolean))];
 
-    // Completeness rule:
-    // A student is "complete" for a semester as soon as they have at least 1 grade
-    // recorded for that semester. The average is calculated from all subjects that
-    // were actually graded — catalog subjects with no grade entry are ignored.
-    // Semesters are separated by the semesterId filter on the grade query above.
+    // Complete only when every assigned subject has a submitted/approved grade AND
+    // every assessment component inside that grade has been filled.
     let totalSum = 0;
     let scoredCount = 0;
-    sGrades.forEach((score) => {
-      totalSum += score;
-      scoredCount++;
-    });
-    const isComplete = scoredCount > 0;
-    const totalAssignedCount = scoredCount; // use actual graded count for average
+    let totalAssignedCount = 0;
+    let isComplete = false;
+
+    if (uniqueAssigned.length > 0) {
+      totalAssignedCount = uniqueAssigned.length;
+      uniqueAssigned.forEach((subjKey) => {
+        const entry = sGrades.get(subjKey);
+        if (entry && entry.percentage !== null && entry.isComplete) {
+          totalSum += entry.percentage;
+          scoredCount++;
+        }
+      });
+      isComplete = scoredCount === totalAssignedCount;
+    } else if (sGrades.size > 0) {
+      const entries = Array.from(sGrades.values());
+      totalAssignedCount = entries.length;
+      entries.forEach((entry) => {
+        if (entry.percentage !== null && entry.isComplete) {
+          totalSum += entry.percentage;
+          scoredCount++;
+        }
+      });
+      isComplete = scoredCount === totalAssignedCount;
+    }
 
     resultMap.set(sid, {
       totalAssignedCount,
@@ -203,15 +265,25 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
     gradesWhere.student = { branchId };
   }
 
-  const [enrollments, allGrades, attendanceRecords, sem1Reports] = await Promise.all([
+  const [enrollments, allGrades, attendanceRecords, sem1Reports, allSubjects] = await Promise.all([
     prisma.enrollment.findMany({
       where: enrollmentsWhere,
       select: { studentId: true, grade: true, sectionId: true, section: { select: { id: true, classId: true } } },
     }),
-    // Fetch subject name per grade for per-student score aggregation
+    // Fetch subject + component scores for per-student completeness and score aggregation
     prisma.grade.findMany({
       where: gradesWhere,
-      select: { studentId: true, subject: true, percentage: true },
+      select: {
+        studentId: true,
+        subject: true,
+        percentage: true,
+        componentScores: true,
+        quiz: true,
+        assignment: true,
+        test: true,
+        midterm: true,
+        final: true,
+      },
     }),
     // Attendance: grouped in JS, no joins needed
     prisma.attendanceRecord.findMany({
@@ -238,9 +310,15 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
           }) : []
         )
       : Promise.resolve([]),
+    prisma.subject?.findMany
+      ? prisma.subject.findMany({ select: { name: true, gradesOffered: true } }).catch(() => [])
+      : Promise.resolve([]),
   ]);
 
   if (!enrollments.length) return;
+
+  const enrolledStudentIds = [...new Set(enrollments.map((e) => e.studentId).filter(Boolean))];
+  const { studentBranchMap, structureMap } = await resolveBranchGradingStructureMap(academicYearId, enrolledStudentIds);
 
   // ── Derive the classIds involved, then fetch ClassSubject assignments ────────
   // ClassSubject is the authoritative source of which subjects are assigned to a class.
@@ -265,12 +343,17 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
   });
 
   // ── Per-student grade map ───────────────────────────────────────────────────
-  // studentId → Map<subjectName_lc, percentage>
+  // studentId → Map<subjectName_lc, { percentage, isComplete }>
   const studentSubjectGrades = new Map();
   allGrades.forEach(g => {
     if (g.percentage == null || !g.subject) return;
     if (!studentSubjectGrades.has(g.studentId)) studentSubjectGrades.set(g.studentId, new Map());
-    studentSubjectGrades.get(g.studentId).set(g.subject.toLowerCase().trim(), Number(g.percentage));
+    const bId = branchId || studentBranchMap.get(g.studentId) || null;
+    const structure = structureMap.get(bId) ?? structureMap.get(null) ?? null;
+    studentSubjectGrades.get(g.studentId).set(g.subject.toLowerCase().trim(), {
+      percentage: Number(g.percentage),
+      isComplete: isGradeComplete(g, structure),
+    });
   });
 
   // Attendance per student
@@ -300,20 +383,31 @@ const recompileReportCardsForStudents = async (academicYearId, semesterId, targe
     let status = 'Incomplete';
     let combinedAverage = null;
 
-    // Assigned subjects = those formally configured in ClassSubject for this class
-    const assignedSubjects = classId ? (classSubjectSets.get(classId) || new Set()) : new Set();
+    // Assigned subjects = ClassSubject for this class, falling back to Subject catalog for this grade
+    let assignedSubjects = classId ? (classSubjectSets.get(classId) || new Set()) : new Set();
+    if (assignedSubjects.size === 0 && enrollment.grade && allSubjects.length > 0) {
+      const cleanStudentGrade = cleanGradeName(enrollment.grade);
+      assignedSubjects = new Set(
+        allSubjects
+          .filter((s) => (s.gradesOffered || []).some((g) => cleanGradeName(g) === cleanStudentGrade))
+          .map((s) => s.name?.toLowerCase().trim())
+          .filter(Boolean)
+      );
+    }
+
     const studentGrades = studentSubjectGrades.get(sid) || new Map();
 
-    // Complete = student has a grade for every subject assigned to their class this semester
+    // Complete = student has a complete grade (all assessments filled) for every assigned subject
     const totalRequired = assignedSubjects.size;
     let scoredCount = 0;
     let totalSum = 0;
 
     if (totalRequired > 0) {
       assignedSubjects.forEach(subj => {
-        if (studentGrades.has(subj)) {
+        const entry = studentGrades.get(subj);
+        if (entry && entry.isComplete) {
           scoredCount++;
-          totalSum += studentGrades.get(subj);
+          totalSum += entry.percentage;
         }
       });
 
@@ -582,24 +676,7 @@ const getReportCard = async (req, res) => {
         })
       : null;
 
-    // If the compiled report card has no averageScore, compute a live estimate
-    // from available grades so the KPI strip always shows real data.
-    let enrichedReportCard = { ...reportCard, classSize };
-    if (reportCard.averageScore == null && grades.length > 0) {
-      const scoredGrades = grades.filter(g => g.percentage != null && Number(g.percentage) >= 0);
-      if (scoredGrades.length > 0) {
-        const liveAvg = scoredGrades.reduce((sum, g) => sum + Number(g.percentage), 0) / scoredGrades.length;
-        enrichedReportCard = {
-          ...enrichedReportCard,
-          averageScore: Number(liveAvg.toFixed(2)),
-          combinedAverage: Number(liveAvg.toFixed(2)),
-          status: liveAvg >= 50 ? 'Pass' : 'Fail',
-          _liveCalculated: true,
-        };
-      }
-    }
-
-    res.status(200).json({ reportCard: enrichedReportCard, grades });
+    res.status(200).json({ reportCard: { ...reportCard, classSize }, grades });
   } catch (error) {
     return sendSafeError(res, error);
   }
@@ -821,6 +898,16 @@ const updateHomeroomReview = async (req, res) => {
 // ─── Homeroom: bulk submit class report cards to Admin ───────────────────────
 const submitToAdmin = async (req, res) => {
   try {
+    if (req.user.role === 'Teacher') {
+      const submissionOpen = await isSubmissionWindowOpen(prisma, 'homeroomSubmissionOpen');
+      if (!submissionOpen) {
+        return res.status(403).json({
+          message: 'Report card submission to Branch Admin is currently closed by the Super Admin.',
+          code: 'HOMEROOM_SUBMISSION_CLOSED',
+        });
+      }
+    }
+
     const { reportCardIds } = req.body;
     if (!Array.isArray(reportCardIds) || reportCardIds.length === 0) {
       return res.status(400).json({ message: 'reportCardIds array is required.' });
@@ -917,6 +1004,86 @@ const submitToAdmin = async (req, res) => {
     res.status(200).json({ message: `${reportCardIds.length} report card(s) submitted to Admin for review.` });
   } catch (error) {
     return sendSafeError(res, error);
+  }
+};
+
+// ─── SuperAdmin: recall submitted report cards from Branch Admin back to Homeroom ───
+const recallFromAdmin = async (req, res) => {
+  try {
+    if (req.user?.role !== 'SuperAdmin') {
+      return res.status(403).json({ message: 'Access denied. Only a Super Admin can recall submitted report cards.' });
+    }
+
+    const { reportCardIds, classId, sectionId, academicYearId, semesterId, reason } = req.body || {};
+    let targetCards = [];
+
+    if (Array.isArray(reportCardIds) && reportCardIds.length > 0) {
+      targetCards = await prisma.reportCard.findMany({
+        where: { id: { in: reportCardIds } },
+        select: { id: true, workflowStatus: true, published: true },
+      });
+    } else if (classId && academicYearId) {
+      const enrollments = await prisma.enrollment.findMany({
+        where: {
+          academicYearId,
+          ...(sectionId ? { sectionId } : { section: { classId } }),
+        },
+        select: { studentId: true },
+      });
+      const studentIds = [...new Set(enrollments.map((e) => e.studentId).filter(Boolean))];
+      if (studentIds.length > 0) {
+        targetCards = await prisma.reportCard.findMany({
+          where: {
+            academicYearId,
+            ...(semesterId ? { semesterId } : {}),
+            studentId: { in: studentIds },
+          },
+          select: { id: true, workflowStatus: true, published: true },
+        });
+      }
+    } else {
+      return res.status(400).json({ message: 'reportCardIds or classId and academicYearId are required.' });
+    }
+
+    if (targetCards.length === 0) {
+      return res.status(404).json({ message: 'No matching report cards found.' });
+    }
+
+    const recallIds = targetCards
+      .filter((c) => ['BranchAdminReview', 'AdminReview'].includes(c.workflowStatus))
+      .map((c) => c.id);
+
+    if (recallIds.length === 0) {
+      if (targetCards.some((c) => c.published || c.workflowStatus === 'Published')) {
+        return res.status(409).json({
+          message: 'Report cards are already published. Unpublish them first before recalling to Homeroom Review.',
+        });
+      }
+      return res.status(400).json({ message: 'No report cards submitted to Branch Admin found to recall.' });
+    }
+
+    await prisma.reportCard.updateMany({
+      where: { id: { in: recallIds } },
+      data: { workflowStatus: 'HomeroomReview', published: false },
+    });
+
+    try {
+      await logActivity(
+        getActorId(req),
+        'Recall Report Cards from Branch Admin',
+        recallIds.join(','),
+        `Recalled ${recallIds.length} report card(s) back to Homeroom Review${reason ? `: ${reason}` : ''}`
+      );
+    } catch (auditErr) {
+      console.error('Failed to log report card recall:', auditErr.message);
+    }
+
+    return res.status(200).json({
+      message: `Recalled ${recallIds.length} report card(s) back to Homeroom Review.`,
+      recalledCount: recallIds.length,
+    });
+  } catch (error) {
+    return sendSafeError(res, error, { context: 'recallFromAdmin' });
   }
 };
 
@@ -1041,7 +1208,38 @@ const getReportCardsByClass = async (req, res) => {
       orderBy: [{ rank: 'asc' }, { averageScore: 'desc' }],
     });
 
-    res.status(200).json(reportCards);
+    // Reconcile stored cards against current assessment completeness so stale rows
+    // never show a premature Pass/Fail status before all assessments are graded.
+    let finalCards = reportCards;
+    if (reportCards.length > 0 && prisma.enrollment?.findMany && prisma.grade?.findMany) {
+      try {
+        const enrollments = await prisma.enrollment.findMany({
+          where: { academicYearId, studentId: { in: studentIds } },
+          select: { studentId: true, grade: true, sectionId: true, section: { select: { id: true, classId: true } } },
+        });
+        if (enrollments.length > 0) {
+          const targetSemId = semesterId || reportCards[0]?.semesterId || null;
+          const completenessMap = await resolveStudentGradeCompleteness(academicYearId, targetSemId, studentIds, enrollments);
+          finalCards = reportCards.map((rc) => {
+            const info = completenessMap.get(rc.studentId);
+            if (!info || !info.isComplete) {
+              return {
+                ...rc,
+                averageScore: null,
+                combinedAverage: null,
+                rank: null,
+                status: 'Incomplete',
+              };
+            }
+            return rc;
+          });
+        }
+      } catch {
+        // Keep stored cards if optional lookups fail
+      }
+    }
+
+    res.status(200).json(finalCards);
   } catch (error) {
     return sendSafeError(res, error);
   }
@@ -1626,11 +1824,22 @@ const getDynamicReportCard = async (req, res) => {
       }
     });
 
+    const [gradingStructure, passMark] = await Promise.all([
+      prisma.gradingStructure?.findFirst
+        ? resolveGradingStructure(prisma, { academicYearId, branchId: student.branchId || null }).catch(() => null)
+        : Promise.resolve(null),
+      prisma.gradingStructure?.findFirst || prisma.systemSetting?.findUnique
+        ? resolveGradingPassMark(prisma, { academicYearId, branchId: student.branchId || null }).catch(() => 50)
+        : Promise.resolve(50),
+    ]);
+
     // Build subject rows with S1, S2, and Annual Average
     let sem1TotalSum = 0;
     let sem1Count = 0;
+    let sem1CompleteCount = 0;
     let sem2TotalSum = 0;
     let sem2Count = 0;
+    let sem2CompleteCount = 0;
 
     const subjectRows = subjects.map(subj => {
       // Find S1 grade: check exact semester match or fall back to any approved grade if only 1 semester exists
@@ -1651,10 +1860,12 @@ const getDynamicReportCard = async (req, res) => {
       if (sem1Score !== null) {
         sem1TotalSum += sem1Score;
         sem1Count++;
+        if (isGradeComplete(gSem1, gradingStructure)) sem1CompleteCount++;
       }
       if (sem2Score !== null) {
         sem2TotalSum += sem2Score;
         sem2Count++;
+        if (isGradeComplete(gSem2, gradingStructure)) sem2CompleteCount++;
       }
 
       let annualAverage = null;
@@ -1673,12 +1884,11 @@ const getDynamicReportCard = async (req, res) => {
     });
 
     const totalAssignedSubjects = subjects.length;
-    const isSem1Complete = totalAssignedSubjects > 0 && sem1Count === totalAssignedSubjects;
-    const isSem2Complete = totalAssignedSubjects > 0 && sem2Count === totalAssignedSubjects;
+    const isSem1Complete = !usingFallbackGrades && totalAssignedSubjects > 0 && sem1CompleteCount === totalAssignedSubjects;
+    const isSem2Complete = !usingFallbackGrades && totalAssignedSubjects > 0 && sem2CompleteCount === totalAssignedSubjects;
 
     const sem1OverallAvg = isSem1Complete ? Number((sem1TotalSum / totalAssignedSubjects).toFixed(2)) : null;
     const sem2OverallAvg = isSem2Complete ? Number((sem2TotalSum / totalAssignedSubjects).toFixed(2)) : null;
-    const passMark = 50; // percentage threshold for Pass/Fail
     const sem1Status = isSem1Complete ? (sem1OverallAvg >= passMark ? 'Pass' : 'Fail') : 'Incomplete';
     const sem2Status = isSem2Complete ? (sem2OverallAvg >= passMark ? 'Pass' : 'Fail') : 'Incomplete';
     let annualOverallAvg = null;
@@ -1965,6 +2175,7 @@ module.exports = {
   updateReportComments,
   updateHomeroomReview,
   submitToAdmin,
+  recallFromAdmin,
   setPromotionStatus,
   getReportCardsByClass,
   upsertHomeroomReview,

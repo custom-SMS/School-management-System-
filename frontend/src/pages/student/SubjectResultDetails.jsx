@@ -110,7 +110,7 @@ export default function SubjectResultDetails() {
 
                 const max = c.weight;
 
-                if (rawVal === null || rawVal === undefined || rawVal === '' || Number(rawVal) === 0) {
+                if (rawVal === null || rawVal === undefined || rawVal === '') {
 
                   return {
 
@@ -152,7 +152,7 @@ export default function SubjectResultDetails() {
 
               const filled = components.filter((c) => {
                 const v = primary.marks?.[c.field];
-                return v !== null && v !== undefined && v !== '' && Number(v) !== 0;
+                return v !== null && v !== undefined && v !== '';
               });
 
               const totalMarks = filled.reduce((sum, c) => {
@@ -411,13 +411,13 @@ export default function SubjectResultDetails() {
 
                         <td className="py-3 pr-4 font-semibold">{r.name}</td>
 
-                        <td className="py-3 pr-4">{r.score != null && Number(r.score) !== 0 ? r.score : '-'}</td>
+                        <td className="py-3 pr-4">{r.score != null ? r.score : '-'}</td>
 
                         <td className="py-3 pr-4">{r.max != null ? r.max : '-'}</td>
 
                         <td className="py-3 pr-4">
 
-                          {r.percentage != null && r.score != null && Number(r.score) !== 0 ? Number(r.percentage).toFixed(2) + '%' : '-'}
+                          {r.percentage != null && r.score != null ? Number(r.percentage).toFixed(2) + '%' : '-'}
 
                         </td>
 

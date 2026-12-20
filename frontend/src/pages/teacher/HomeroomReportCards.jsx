@@ -3,7 +3,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from '../../api/axios';
 import TeacherLayout from '../../components/TeacherLayout';
 import { toast } from 'react-toastify';
+import { showDangerConfirmDialog } from '../../utils/sweetAlert';
 import { useBranch } from '../../hooks/useBranch';
+import { useAuth } from '../../hooks/useAuth';
+import { useSubmissionWindows } from '../../hooks/useSubmissionWindows';
+import SubmissionClosedBanner from '../../components/SubmissionClosedBanner';
 
 const statusBadge = (wf) => {
   const map = {
@@ -166,6 +170,9 @@ export default function HomeroomReportCards() {
   const classId = params.get('classId');
   const sectionId = params.get('sectionId');
   const { activeSemester } = useBranch();
+  const { user } = useAuth();
+  const { homeroomSubmissionOpen, loaded: submissionStatusLoaded } = useSubmissionWindows();
+  const canSubmitToAdmin = homeroomSubmissionOpen || user?.role === 'SuperAdmin' || user?.role === 'Admin';
 
   const [reportCards, setReportCards] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -175,6 +182,7 @@ export default function HomeroomReportCards() {
   // Selected cards for bulk submit
   const [selected, setSelected] = useState(new Set());
   const [submitting, setSubmitting] = useState(false);
+  const [recalling, setRecalling] = useState(false);
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
@@ -207,6 +215,10 @@ export default function HomeroomReportCards() {
   }, [classId, activeSemester]);
 
   const handleSubmitToAdmin = async () => {
+    if (!canSubmitToAdmin) {
+      toast.error('Report card submission to Branch Admin is currently closed by the Super Admin.');
+      return;
+    }
     const ids = Array.from(selected);
     if (ids.length === 0) { toast.error('Select at least one report card.'); return; }
     setSubmitting(true);
@@ -219,6 +231,44 @@ export default function HomeroomReportCards() {
       toast.error(err.response?.data?.message || 'Failed to submit.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const submittedCardIds = useMemo(
+    () =>
+      reportCards
+        .filter((rc) => ['BranchAdminReview', 'AdminReview'].includes(rc.workflowStatus))
+        .map((rc) => rc.id),
+    [reportCards],
+  );
+
+  const recallTargetIds = useMemo(() => {
+    const submittedSet = new Set(submittedCardIds);
+    if (selected.size > 0) {
+      return Array.from(selected).filter((id) => submittedSet.has(id));
+    }
+    return submittedCardIds;
+  }, [selected, submittedCardIds]);
+
+  const handleRecallFromAdmin = async () => {
+    if (user?.role !== 'SuperAdmin' || recallTargetIds.length === 0) return;
+    const { isConfirmed } = await showDangerConfirmDialog({
+      title: 'Recall Submitted Report Cards?',
+      text: `Return ${recallTargetIds.length} submitted report card(s) from Branch Admin back to Homeroom Review?`,
+      confirmButtonText: `Yes, Recall ${recallTargetIds.length} Card(s)`,
+    });
+    if (!isConfirmed) return;
+
+    setRecalling(true);
+    try {
+      const res = await axios.post('/report-cards/recall-from-admin', { reportCardIds: recallTargetIds });
+      toast.success(res.data?.message || 'Report cards recalled to Homeroom Review.');
+      setSelected(new Set());
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to recall report cards.');
+    } finally {
+      setRecalling(false);
     }
   };
 
@@ -276,6 +326,16 @@ export default function HomeroomReportCards() {
       </div>
 
       {/* Summary cards */}
+      {submissionStatusLoaded && !canSubmitToAdmin && (
+        <SubmissionClosedBanner
+          message={
+            <>
+              Report card submission to Branch Admin is currently <strong>closed</strong> by the Super Admin. Submitting report cards is disabled until the submission season is opened.
+            </>
+          }
+        />
+      )}
+
       <div className="mb-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
         {[
           { label: 'Total Students', value: stats.total },
@@ -298,13 +358,26 @@ export default function HomeroomReportCards() {
           <span className="text-xs text-slate-500 sm:text-sm">
             {selected.size > 0 ? `${selected.size} selected` : 'Select report cards to submit to Branch Admin'}
           </span>
-          <button
-            onClick={handleSubmitToAdmin}
-            disabled={submitting || selected.size === 0}
-            className="w-full rounded-xl bg-[#203e4f] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#172d3a] disabled:opacity-40 sm:w-auto"
-          >
-            {submitting ? 'Submitting…' : `Submit ${selected.size > 0 ? selected.size : ''} to Branch Admin`}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {user?.role === 'SuperAdmin' && recallTargetIds.length > 0 && (
+              <button
+                type="button"
+                onClick={handleRecallFromAdmin}
+                disabled={recalling}
+                className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-40 sm:w-auto"
+              >
+                {recalling ? 'Recalling…' : `Recall ${recallTargetIds.length} to Homeroom`}
+              </button>
+            )}
+            <button
+              onClick={handleSubmitToAdmin}
+              disabled={submitting || selected.size === 0 || !canSubmitToAdmin}
+              title={!canSubmitToAdmin ? 'Report card submission to Branch Admin is currently closed by the Super Admin' : undefined}
+              className="w-full rounded-xl bg-[#203e4f] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#172d3a] disabled:opacity-40 sm:w-auto"
+            >
+              {submitting ? 'Submitting…' : `Submit ${selected.size > 0 ? selected.size : ''} to Branch Admin`}
+            </button>
+          </div>
         </div>
       )}
 
