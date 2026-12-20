@@ -52,7 +52,7 @@ const rcStatusBadge = (wf) => {
 };
 
 // ─── Collapsible student row ──────────────────────────────────────────────────
-function StudentCard({ studentId, studentMap, edit, onEditChange, onApproveAndSave, onPrintReportCard, classList, isSaving, gradingComponents, pctToRaw }) {
+function StudentCard({ studentId, studentMap, edit, onEditChange, onApproveAndSave, onPrintReportCard, classList, isSaving, gradingComponents, pctToRaw, registeredSubjects = [] }) {
   const [open, setOpen] = useState(false);
   const { student, grades = [], rc } = studentMap[studentId] || {};
 
@@ -67,13 +67,23 @@ function StudentCard({ studentId, studentMap, edit, onEditChange, onApproveAndSa
 
   const rcStatus = rc?.workflowStatus || null;
 
-  // Group grades by subject
+  // Group grades by subject, merging registered courses that haven't been submitted yet
   const gradesBySubject = grades.reduce((acc, g) => {
     const subj = g.subject || 'General';
     if (!acc[subj]) acc[subj] = [];
     acc[subj].push(g);
     return acc;
   }, {});
+  const seenSubjectKeys = new Set(Object.keys(gradesBySubject).map((s) => s.trim().toLowerCase()));
+  (registeredSubjects || []).forEach((subj) => {
+    const clean = String(subj || '').trim();
+    const norm = clean.toLowerCase();
+    if (clean && !seenSubjectKeys.has(norm)) {
+      seenSubjectKeys.add(norm);
+      gradesBySubject[clean] = [];
+    }
+  });
+  const subjectEntries = Object.entries(gradesBySubject).sort(([a], [b]) => a.localeCompare(b));
 
   return (
     <div
@@ -139,7 +149,7 @@ function StudentCard({ studentId, studentMap, edit, onEditChange, onApproveAndSa
       {open && (
         <div className="border-t border-slate-100 px-5 pb-5 pt-4 space-y-4">
           {/* Grades */}
-          {grades.length === 0 ? (
+          {subjectEntries.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">
               No grades submitted for this student yet.
             </div>
@@ -149,10 +159,15 @@ function StudentCard({ studentId, studentMap, edit, onEditChange, onApproveAndSa
                 Subject Grades
               </h4>
               <div className="space-y-2">
-                {Object.entries(gradesBySubject).map(([subject, subjectGrades]) => (
+                {subjectEntries.map(([subject, subjectGrades]) => (
                   <div key={subject} className="rounded-xl border border-slate-100 bg-slate-50 overflow-hidden">
-                    <div className="border-b border-slate-100 px-4 py-2">
+                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
                       <span className="text-xs font-bold text-slate-700">{subject}</span>
+                      {subjectGrades.length === 0 && (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500">
+                          Not Submitted
+                        </span>
+                      )}
                     </div>
                     {subjectGrades.map((grade) => (
                       <div key={grade.id} className="flex items-center justify-between px-4 py-2.5">
@@ -331,6 +346,7 @@ export default function HomeroomGradeReview() {
   const loading = homeroomLoading;
   const studentOrder = homeroomData?.studentOrder || [];
   const studentMapFetched = homeroomData?.studentMap || {};
+  const registeredSubjects = homeroomData?.registeredSubjects || [];
 
   // ─── Local edit state ──────────────────────────────────────────────────────
   const [edits, setEdits] = useState({});
@@ -674,6 +690,7 @@ export default function HomeroomGradeReview() {
                 isSaving={savingStudentId === sid}
                 gradingComponents={gradingComponents}
                 pctToRaw={pctToRaw}
+                registeredSubjects={registeredSubjects}
               />
             ))}
 

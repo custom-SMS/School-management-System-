@@ -214,4 +214,50 @@ describe('Homeroom Report Card Submission Window Enforcement', () => {
       });
     });
   });
+
+  it('shows unsubmitted registered courses in HomeroomGradeReview student breakdown', async () => {
+    useAuth.mockReturnValue({
+      user: { _id: 'teacher-user-1', role: 'Teacher', name: 'Homeroom Teacher' },
+    });
+    useHomeroomDataQuery.mockReturnValue({
+      isLoading: false,
+      isError: false,
+      data: {
+        studentOrder: ['stu-1'],
+        registeredSubjects: ['Herrega', 'English'],
+        studentMap: {
+          'stu-1': {
+            student: { id: 'stu-1', studentId: 'STU/001', user: { name: 'Aadil' } },
+            grades: [
+              {
+                id: 'g-1',
+                subject: 'Herrega',
+                percentage: 75,
+                submissionStatus: 'SubmittedToHomeroom',
+                componentScores: { Final: 75 },
+              },
+            ],
+            rc: { id: 'rc-1', workflowStatus: 'HomeroomReview' },
+          },
+        },
+      },
+    });
+    axios.get.mockResolvedValue({
+      data: { grading: { gradeSubmissionOpen: true, homeroomSubmissionOpen: true } },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/teacher/homeroom/grade-review?classId=cls-1']}>
+        <HomeroomGradeReview />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByText('Aadil'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Herrega')).toBeInTheDocument();
+      expect(screen.getByText('English')).toBeInTheDocument();
+      expect(screen.getByText('Not Submitted')).toBeInTheDocument();
+    });
+  });
 });

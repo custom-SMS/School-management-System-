@@ -184,41 +184,57 @@ const cleanGradeName = (name) =>
     .replace(/grade|class/g, '');
 
 /**
- * Resolves all distinct subjects registered for a student's grade/class/timetable
+ * Checks whether a grade row has at least one filled assessment mark (explicit 0 counts as filled).
+ */
+function hasAnyFilledMark(grade) {
+  if (!grade || typeof grade !== 'object') return false;
+  const componentScores =
+    grade.componentScores && typeof grade.componentScores === 'object' ? grade.componentScores : null;
+  if (componentScores && Object.keys(componentScores).length > 0) {
+    return Object.values(componentScores).some((v) => isFilledComponentScore(v));
+  }
+  const marks = grade.marks && typeof grade.marks === 'object' ? grade.marks : null;
+  if (marks && Object.keys(marks).length > 0) {
+    return Object.values(marks).some((v) => isFilledComponentScore(v));
+  }
+  return ['quiz', 'assignment', 'test', 'midterm', 'final'].some((k) => isFilledComponentScore(grade[k]));
+}
+
+/**
+ * Resolves all distinct subjects registered for a class/grade/timetable
  * in the target academic year (deduplicated by normalized lowercase subject name).
  */
-async function resolveEnrolledSubjectsForStudent(prisma, student, academicYearId) {
-  if (!student) return [];
-  const activeEnrollment = (student.enrollments || []).find((entry) => entry.academicYearId === academicYearId) || null;
-  const gradeLevel = activeEnrollment?.grade || student.grade || '';
-  const cleanStudentGrade = cleanGradeName(gradeLevel);
-  const classId = activeEnrollment?.section?.classId || null;
-  const className = activeEnrollment?.section?.class?.name || gradeLevel || null;
+async function resolveClassRegisteredSubjects(
+  prisma,
+  { classId = null, branchId = null, gradeLevel = '', className = null, academicYearId = null } = {},
+) {
+  const cleanStudentGrade = cleanGradeName(gradeLevel || className || '');
+  const resolvedClassName = className || gradeLevel || null;
 
   const [classSubjects, branchSubjects, timetableRows] = await Promise.all([
     classId && prisma.classSubject?.findMany
-      ? prisma.classSubject.findMany({
+      ? Promise.resolve(prisma.classSubject.findMany({
           where: { classId },
           include: { subject: { select: { id: true, name: true } } },
-        }).catch(() => [])
+        })).catch(() => [])
       : Promise.resolve([]),
     cleanStudentGrade && prisma.subject?.findMany
-      ? prisma.subject.findMany({
-          where: student.branchId
-            ? { OR: [{ branchId: student.branchId }, { branchId: null }] }
+      ? Promise.resolve(prisma.subject.findMany({
+          where: branchId
+            ? { OR: [{ branchId }, { branchId: null }] }
             : {},
           select: { id: true, name: true, gradesOffered: true },
-        }).catch(() => [])
+        })).catch(() => [])
       : Promise.resolve([]),
     classId && academicYearId && prisma.timetable?.findMany
-      ? prisma.timetable.findMany({
+      ? Promise.resolve(prisma.timetable.findMany({
           where: {
             classId,
             academicYearId,
             subjectId: { not: null },
           },
           include: { subject: { select: { id: true, name: true } } },
-        }).catch(() => [])
+        })).catch(() => [])
       : Promise.resolve([]),
   ]);
 
@@ -233,7 +249,7 @@ async function resolveEnrolledSubjectsForStudent(prisma, student, academicYearId
         subjectId: subj.id || null,
         subjectName: subj.name.trim(),
         classId,
-        className,
+        className: resolvedClassName,
       });
     }
   };
@@ -250,6 +266,26 @@ async function resolveEnrolledSubjectsForStudent(prisma, student, academicYearId
   (timetableRows || []).forEach((t) => addSubject(t.subject));
 
   return Array.from(byKey.values());
+}
+
+/**
+ * Resolves all distinct subjects registered for a student's grade/class/timetable
+ * in the target academic year (deduplicated by normalized lowercase subject name).
+ */
+async function resolveEnrolledSubjectsForStudent(prisma, student, academicYearId) {
+  if (!student) return [];
+  const activeEnrollment = (student.enrollments || []).find((entry) => entry.academicYearId === academicYearId) || null;
+  const gradeLevel = activeEnrollment?.grade || student.grade || '';
+  const classId = activeEnrollment?.section?.classId || null;
+  const className = activeEnrollment?.section?.class?.name || gradeLevel || null;
+
+  return resolveClassRegisteredSubjects(prisma, {
+    classId,
+    branchId: student.branchId || null,
+    gradeLevel,
+    className,
+    academicYearId,
+  });
 }
 
 /**
@@ -273,7 +309,9 @@ module.exports = {
   resolveGradingStructure,
   resolveGradingPassMark,
   isGradeComplete,
+  hasAnyFilledMark,
   cleanGradeName,
+  resolveClassRegisteredSubjects,
   resolveEnrolledSubjectsForStudent,
   isSubmissionWindowOpen,
 };

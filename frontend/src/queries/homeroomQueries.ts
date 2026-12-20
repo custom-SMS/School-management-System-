@@ -100,17 +100,21 @@ export function useHomeroomDataQuery(
       const semParam = semesterId ? `?semesterId=${semesterId}` : '';
 
       // Fire all independent requests in parallel
-      const [gradesRes, sectionsRes, rcRes] = await Promise.all([
+      const [gradesRes, sectionsRes, rcRes, summaryRes] = await Promise.all([
         api.get(`/classroom/grades/submitted/${classId}${submittedParam}`),
         api.get(`/classroom/sections/${classId}`),
         activeYearId
           ? api.get(`/report-cards/class/${classId}/${activeYearId}${semParam}`).catch(() => ({ data: [] }))
           : Promise.resolve({ data: [] }),
+        api.get(`/classroom/grades/class-summary/${classId}${semParam}`).catch(() => ({ data: null })),
       ]);
 
       const gradesList: any[] = gradesRes.data || [];
       const sections: any[] = sectionsRes.data || [];
       const rcList: any[] = rcRes.data || [];
+      const registeredSubjects: string[] = Array.isArray(summaryRes.data?.subjects)
+        ? summaryRes.data.subjects
+        : [];
       const targetSections = sectionId
         ? sections.filter((sec: any) => (sec.id || sec._id) === sectionId)
         : sections;
@@ -173,6 +177,7 @@ export function useHomeroomDataQuery(
       return {
         studentOrder: allStudents.map((s: any) => s.id || s._id),
         studentMap: map,
+        registeredSubjects,
       };
     },
     enabled: !!classId,

@@ -35,6 +35,8 @@ const {
   resolveRequestedBranchId,
   validateTargetBranchAccess,
   resolveGradingStructure,
+  resolveClassRegisteredSubjects,
+  hasAnyFilledMark,
   isSubmissionWindowOpen,
 } = require('../utils/gradingStructure');
 
@@ -1589,12 +1591,36 @@ const approveGrades = async (req, res) => {
       return res.status(404).json({ message: 'Teacher profile not found' });
     }
 
-    // Verify all grades are submitted to this homeroom teacher using raw SQL
+    // Verify all grades are pending homeroom approval and this teacher is authorized
+    // (either direct submittedToId or homeroom teacher of the student's class/section)
     const placeholders = gradeIds.map((_, i) => `$${i + 1}`).join(', ');
+    const teacherParamIdx = gradeIds.length + 1;
+    const statusParamIdx = gradeIds.length + 2;
     const checkParams = [...gradeIds, teacherProfile.id, 'SubmittedToHomeroom'];
-    const checkIdx = gradeIds.length;
     const verifiedGrades = await prisma.$queryRawUnsafe(
-      `SELECT id FROM "Grade" WHERE id IN (${placeholders}) AND "submittedToId" = $${checkIdx + 1} AND "submissionStatus" = $${checkIdx + 2}`,
+      `SELECT DISTINCT g.id
+       FROM "Grade" g
+       JOIN "Class" c ON c.id = g."classId"
+       WHERE g.id IN (${placeholders})
+         AND g."submissionStatus" = $${statusParamIdx}
+         AND (
+           g."submittedToId" = $${teacherParamIdx}
+           OR c."teacherId" = $${teacherParamIdx}
+           OR EXISTS (
+             SELECT 1 FROM "TeacherAssignment" ta
+             WHERE ta."classId" = g."classId"
+               AND ta."teacherId" = $${teacherParamIdx}
+               AND ta."assignmentType" = 'HomeRoomTeacher'
+           )
+           OR EXISTS (
+             SELECT 1 FROM "Enrollment" e
+             JOIN "Section" sec ON sec.id = e."sectionId"
+             WHERE e."studentId" = g."studentId"
+               AND sec."classId" = g."classId"
+               AND sec."homeroomTeacherId" = $${teacherParamIdx}
+               AND e.status IN ('Enrolled', 'Promoted', 'Repeated')
+           )
+         )`,
       ...checkParams
     );
 
@@ -2042,7 +2068,7 @@ const getClassGradeSummary = async (req, res) => {
 
     const targetClass = await prisma.class.findUnique({
       where: { id: classId },
-      select: { id: true, branchId: true, academicYearId: true }
+      select: { id: true, name: true, grade: true, branchId: true, academicYearId: true }
     });
     if (!targetClass) {
       return res.status(404).json({ message: 'Class not found.' });
@@ -2070,7 +2096,7 @@ const getClassGradeSummary = async (req, res) => {
       ? { id: resolvedSemesterDoc.id, name: resolvedSemesterDoc.name, order: resolvedSemesterDoc.order }
       : null;
 
-    const [grades, classRoster] = await Promise.all([
+    const [grades, classRoster, registeredSubjects] = await Promise.all([
       prisma.grade.findMany({
         where: {
           classId,
@@ -2131,7 +2157,14 @@ const getClassGradeSummary = async (req, res) => {
             orderBy: { name: 'asc' }
           }
         }
-      })
+      }),
+      resolveClassRegisteredSubjects(prisma, {
+        classId,
+        branchId: targetClass.branchId || null,
+        gradeLevel: targetClass.grade || targetClass.name || '',
+        className: targetClass.name || null,
+        academicYearId: targetYearId || null,
+      }),
     ]);
 
     const studentToSec = new Map();
@@ -2157,11 +2190,35 @@ const getClassGradeSummary = async (req, res) => {
         };
       });
 
-    const subjects = [...new Set(grades.map((g) => g.subject || 'General'))].sort((a, b) => a.localeCompare(b));
-    const mappedGrades = grades.map((g) => ({
-      ...mapGradeToResponse(g),
-      semester: resolvedSemester,
-    }));
+    // Combine registered class/grade/timetable subjects with any subjects present in grades
+    const subjectDisplayByNorm = new Map();
+    (registeredSubjects || []).forEach((s) => {
+      const label = String(s.subjectName || '').trim();
+      const norm = label.toLowerCase();
+      if (label && !subjectDisplayByNorm.has(norm)) {
+        subjectDisplayByNorm.set(norm, label);
+      }
+    });
+    grades.forEach((g) => {
+      const label = String(g.subject || 'General').trim();
+      const norm = label.toLowerCase();
+      if (label && !subjectDisplayByNorm.has(norm)) {
+        subjectDisplayByNorm.set(norm, label);
+      }
+    });
+    const subjects = Array.from(subjectDisplayByNorm.values()).sort((a, b) => a.localeCompare(b));
+
+    const mappedGrades = grades.map((g) => {
+      const mapped = mapGradeToResponse(g);
+      const isGraded = hasAnyFilledMark(g);
+      return {
+        ...mapped,
+        isGraded,
+        total: isGraded ? mapped.total : null,
+        percentage: isGraded ? mapped.percentage : null,
+        semester: resolvedSemester,
+      };
+    });
 
     return res.status(200).json({
       semester: resolvedSemester,
@@ -2225,6 +2282,12 @@ const getStudentGrades = async (req, res) => {
 
     const responseGrades = grades.map(g => {
       const mapped = mapGradeToResponse(g);
+      const isGraded = hasAnyFilledMark(g);
+      mapped.isGraded = isGraded;
+      if (!isGraded) {
+        mapped.total = null;
+        mapped.percentage = null;
+      }
       mapped.classRef = g.class ? {
         ...g.class,
         _id: g.class.id

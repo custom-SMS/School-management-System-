@@ -579,43 +579,78 @@ const getMyAssignments = async (req, res) => {
     // Resolve active academic year with teacher branch awareness
     const activeYear = await getActiveAcademicYear({ branchId: teacher.branchId || undefined });
 
-    const assignments = await prisma.teacherAssignment.findMany({
-      where: {
-        teacherId: teacher.id,
-        ...(activeYear ? { academicYearId: activeYear.id } : {})
+    const classInclude = {
+      students: {
+        include: {
+          user: { select: { id: true, name: true, email: true } },
+          guardians: { select: { id: true, fullName: true, phone: true, email: true, relationship: true } }
+        }
       },
-      include: {
-        class: {
-          include: {
-            students: {
-              include: {
-                user: { select: { id: true, name: true, email: true } },
-                guardians: { select: { id: true, fullName: true, phone: true, email: true, relationship: true } }
-              }
-            },
-            sections: {
-              orderBy: { name: 'asc' },
-              include: {
-                enrollments: {
-                  where: { status: { in: ['Enrolled', 'Promoted', 'Repeated'] } },
-                  include: {
-                    student: {
-                      include: {
-                        user: { select: { id: true, name: true, email: true } },
-                        guardians: { select: { id: true, fullName: true, phone: true, email: true, relationship: true } }
-                      }
-                    }
-                  }
+      sections: {
+        orderBy: { name: 'asc' },
+        include: {
+          enrollments: {
+            where: { status: { in: ['Enrolled', 'Promoted', 'Repeated'] } },
+            include: {
+              student: {
+                include: {
+                  user: { select: { id: true, name: true, email: true } },
+                  guardians: { select: { id: true, fullName: true, phone: true, email: true, relationship: true } }
                 }
               }
             }
           }
-        },
-        subject: true
+        }
       }
-    });
+    };
 
-    const responseAssignments = assignments.map(assignment => {
+    const [assignments, classSubjectLinks] = await Promise.all([
+      prisma.teacherAssignment.findMany({
+        where: {
+          teacherId: teacher.id,
+          ...(activeYear ? { academicYearId: activeYear.id } : {})
+        },
+        include: {
+          class: { include: classInclude },
+          subject: true
+        }
+      }),
+      prisma.classSubject?.findMany
+        ? Promise.resolve(prisma.classSubject.findMany({
+            where: {
+              teacherId: teacher.id,
+              ...(activeYear ? { class: { academicYearId: activeYear.id } } : {})
+            },
+            include: {
+              class: { include: classInclude },
+              subject: true
+            }
+          })).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const coveredClassSubjectKeys = new Set(
+      assignments.map((a) => `${a.classId || ''}::${String(a.subject?.name || a.class?.subject || 'General').trim().toLowerCase()}`)
+    );
+
+    const synthesizedClassSubjects = (classSubjectLinks || [])
+      .filter((cs) => {
+        const key = `${cs.classId || ''}::${String(cs.subject?.name || cs.class?.subject || 'General').trim().toLowerCase()}`;
+        return cs.class && !coveredClassSubjectKeys.has(key) && coveredClassSubjectKeys.add(key);
+      })
+      .map((cs) => ({
+        id: `cs_${cs.classId}_${cs.subjectId}`,
+        teacherId: cs.teacherId,
+        classId: cs.classId,
+        sectionId: null,
+        subjectId: cs.subjectId,
+        assignmentType: 'SubjectTeacher',
+        academicYearId: cs.class?.academicYearId || activeYear?.id || null,
+        class: cs.class,
+        subject: cs.subject,
+      }));
+
+    const formatTeacherAssignment = (assignment) => {
       const cls = assignment.class;
       let students = [];
       let formattedSections = [];
@@ -698,7 +733,9 @@ const getMyAssignments = async (req, res) => {
           students
         } : null
       };
-    });
+    };
+
+    const responseAssignments = [...assignments, ...synthesizedClassSubjects].map(formatTeacherAssignment);
 
     res.json(responseAssignments);
   } catch (error) {
