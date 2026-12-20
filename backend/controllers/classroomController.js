@@ -1435,7 +1435,7 @@ const recallGrades = async (req, res) => {
 const getSubmittedGradesForHomeroom = async (req, res) => {
   try {
     const { classId } = req.params;
-    const { semesterId } = req.query;
+    const { semesterId, sectionId } = req.query;
 
     const teacherProfile = await getTeacherProfile(req.user._id);
     if (!teacherProfile) {
@@ -1443,32 +1443,77 @@ const getSubmittedGradesForHomeroom = async (req, res) => {
     }
 
     // Verify user is the homeroom teacher for this class (either class-level or section-level)
-    const klass = await prisma.class.findUnique({
-      where: { id: classId },
-      select: { teacherId: true }
-    });
+    const [klass, homeroomAssignments, sections] = await Promise.all([
+      prisma.class.findUnique({
+        where: { id: classId },
+        select: { teacherId: true }
+      }),
+      prisma.teacherAssignment.findMany({
+        where: {
+          classId,
+          teacherId: teacherProfile.id,
+          assignmentType: 'HomeRoomTeacher',
+        },
+        select: { id: true }
+      }),
+      prisma.section.findMany({
+        where: {
+          classId,
+          homeroomTeacherId: teacherProfile.id
+        },
+        select: { id: true }
+      }),
+    ]);
 
-    const isClassHomeroom = klass && klass.teacherId === teacherProfile.id;
-
-    const sections = await prisma.section.findMany({
-      where: {
-        classId,
-        homeroomTeacherId: teacherProfile.id
-      },
-      select: { id: true }
-    });
+    const isClassHomeroom = Boolean(
+      (klass && klass.teacherId === teacherProfile.id) || homeroomAssignments.length > 0
+    );
 
     if (!isClassHomeroom && sections.length === 0) {
       return res.status(403).json({ message: 'You are not the homeroom teacher for this class or any of its sections' });
     }
 
-    // Use raw SQL to query new columns that may not be in the generated Prisma client yet
-    let semesterClause = '';
-    const queryParams = [classId, 'SubmittedToHomeroom', teacherProfile.id];
+    const homeroomSectionIds = sections.map((s) => s.id).filter(Boolean);
+    if (sectionId && !isClassHomeroom && !homeroomSectionIds.includes(sectionId)) {
+      return res.status(403).json({ message: 'You are not the homeroom teacher for this section' });
+    }
+
+    // Return both pending (SubmittedToHomeroom) and already-approved (ApprovedByHomeroom) grades
+    // so homeroom review stays populated after approval or branch-admin recall.
+    const queryParams = [classId, teacherProfile.id];
+    const clauses = [];
+
     if (semesterId) {
-      semesterClause = `AND g."semesterId" = $${queryParams.length + 1}`;
+      clauses.push(`g."semesterId" = $${queryParams.length + 1}`);
       queryParams.push(semesterId);
     }
+
+    if (sectionId) {
+      clauses.push(`EXISTS (
+        SELECT 1 FROM "Enrollment" e
+        WHERE e."studentId" = g."studentId"
+          AND e."sectionId" = $${queryParams.length + 1}
+          AND e.status IN ('Enrolled', 'Promoted', 'Repeated')
+      )`);
+      queryParams.push(sectionId);
+    } else if (!isClassHomeroom) {
+      const secPlaceholders = homeroomSectionIds.map((id) => {
+        queryParams.push(id);
+        return `$${queryParams.length}`;
+      }).join(', ');
+      clauses.push(`(
+        g."submittedToId" = $2
+        OR g."approvedById" = $2
+        OR EXISTS (
+          SELECT 1 FROM "Enrollment" e
+          WHERE e."studentId" = g."studentId"
+            AND e."sectionId" IN (${secPlaceholders})
+            AND e.status IN ('Enrolled', 'Promoted', 'Repeated')
+        )
+      )`);
+    }
+
+    const extraWhere = clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : '';
 
     const grades = await prisma.$queryRawUnsafe(`
       SELECT
@@ -1494,9 +1539,8 @@ const getSubmittedGradesForHomeroom = async (req, res) => {
       JOIN "Student" s ON s.id = g."studentId"
       JOIN "User" u ON u.id = s."userId"
       WHERE g."classId" = $1
-        AND g."submissionStatus" = $2
-        AND g."submittedToId" = $3
-        ${semesterClause}
+        AND g."submissionStatus" IN ('SubmittedToHomeroom', 'ApprovedByHomeroom')
+        ${extraWhere}
       ORDER BY g.subject ASC, u.name ASC
     `, ...queryParams);
 

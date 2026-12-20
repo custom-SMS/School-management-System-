@@ -87,16 +87,21 @@ export function useHomeroomDataQuery(
   classId: string | null,
   activeYearId: string | null | undefined,
   semesterId: string | null | undefined,
+  sectionId?: string | null,
 ) {
   return useQuery({
-    queryKey: ['homeroom', 'class', classId, activeYearId ?? null, semesterId ?? null],
+    queryKey: ['homeroom', 'class', classId, activeYearId ?? null, semesterId ?? null, sectionId ?? null],
     queryFn: async () => {
       if (!classId) throw new Error('No classId');
+      const query = new URLSearchParams();
+      if (semesterId) query.set('semesterId', semesterId);
+      if (sectionId) query.set('sectionId', sectionId);
+      const submittedParam = query.toString() ? `?${query.toString()}` : '';
       const semParam = semesterId ? `?semesterId=${semesterId}` : '';
 
       // Fire all independent requests in parallel
       const [gradesRes, sectionsRes, rcRes] = await Promise.all([
-        api.get(`/classroom/grades/submitted/${classId}${semParam}`),
+        api.get(`/classroom/grades/submitted/${classId}${submittedParam}`),
         api.get(`/classroom/sections/${classId}`),
         activeYearId
           ? api.get(`/report-cards/class/${classId}/${activeYearId}${semParam}`).catch(() => ({ data: [] }))
@@ -106,10 +111,14 @@ export function useHomeroomDataQuery(
       const gradesList: any[] = gradesRes.data || [];
       const sections: any[] = sectionsRes.data || [];
       const rcList: any[] = rcRes.data || [];
+      const targetSections = sectionId
+        ? sections.filter((sec: any) => (sec.id || sec._id) === sectionId)
+        : sections;
+      const sectionsToFetch = targetSections.length > 0 ? targetSections : (sectionId ? [{ id: sectionId }] : []);
 
-      // Fetch all sections in parallel instead of sequential for-loop
+      // Fetch target sections in parallel instead of sequential for-loop
       const sectionStudentResults = await Promise.allSettled(
-        sections.map((sec: any) =>
+        sectionsToFetch.map((sec: any) =>
           api.get(`/classroom/sections/detail/${sec.id}/students`)
         )
       );
@@ -136,13 +145,15 @@ export function useHomeroomDataQuery(
         }
       });
 
-      // Include students from grades not found in sections
-      gradesList.forEach((g: any) => {
-        if (g.student && !seen.has(g.student.id)) {
-          seen.add(g.student.id);
-          allStudents.push(g.student);
-        }
-      });
+      // Include students from grades not found in sections (when not scoped to a single section)
+      if (!sectionId) {
+        gradesList.forEach((g: any) => {
+          if (g.student && !seen.has(g.student.id)) {
+            seen.add(g.student.id);
+            allStudents.push(g.student);
+          }
+        });
+      }
 
       allStudents.sort((a: any, b: any) =>
         (a.user?.name || '').localeCompare(b.user?.name || '')

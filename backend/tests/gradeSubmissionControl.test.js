@@ -3,17 +3,22 @@ const request = require('supertest');
 jest.mock('../prisma', () => ({
   $connect: jest.fn().mockResolvedValue(undefined),
   $disconnect: jest.fn().mockResolvedValue(undefined),
+  $queryRawUnsafe: jest.fn(),
   systemSetting: {
     findUnique: jest.fn(),
   },
   class: {
     findUnique: jest.fn(),
   },
+  section: {
+    findMany: jest.fn(),
+  },
   teacher: {
     findUnique: jest.fn(),
   },
   teacherAssignment: {
     findFirst: jest.fn(),
+    findMany: jest.fn(),
   },
   academicYear: {
     findFirst: jest.fn(),
@@ -404,5 +409,113 @@ describe('Grade Submission Control & Recall API', () => {
 
     expect(res.statusCode).toBe(409);
     expect(prisma.reportCard.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('returns both SubmittedToHomeroom and ApprovedByHomeroom grades on /classroom/grades/submitted/:classId and scopes by sectionId', async () => {
+    const teacherCookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.class.findUnique.mockResolvedValueOnce({ teacherId: null });
+    prisma.teacherAssignment.findMany.mockResolvedValueOnce([]);
+    prisma.section.findMany.mockResolvedValueOnce([{ id: 'sec-a' }]);
+    prisma.$queryRawUnsafe.mockResolvedValueOnce([
+      {
+        id: 'g-1',
+        subject: 'Math',
+        quiz: 8,
+        assignment: 16,
+        midterm: 25,
+        final: 35,
+        total: 84,
+        percentage: 84,
+        submissionStatus: 'ApprovedByHomeroom',
+        submittedAt: '2026-12-19T10:00:00.000Z',
+        submittedToId: 'teacher-1',
+        classId: VALID_CLASS_ID,
+        studentId: VALID_STUDENT_ID,
+        componentScores: { Quiz: 8, Assignment: 16, Midterm: 25, Final: 35 },
+        student_id: VALID_STUDENT_ID,
+        student_number: 'STU/0001/19',
+        student_name: 'Salmaan Student',
+        student_email: 'salmaan@school.test',
+      },
+    ]);
+
+    const res = await request(app)
+      .get(`/api/classroom/grades/submitted/${VALID_CLASS_ID}?semesterId=${VALID_SEM_ID}&sectionId=sec-a`)
+      .set('Cookie', [teacherCookie]);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0].submissionStatus).toBe('ApprovedByHomeroom');
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalled();
+    const [sql, ...sqlParams] = prisma.$queryRawUnsafe.mock.calls[0];
+    expect(sql).toContain("IN ('SubmittedToHomeroom', 'ApprovedByHomeroom')");
+    expect(sqlParams).toEqual([VALID_CLASS_ID, 'teacher-1', VALID_SEM_ID, 'sec-a']);
+  });
+
+  it('resolves branch-aware active year and returns class sections on GET /api/assignments/me even when section year falls back', async () => {
+    const teacherCookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.academicYear.findFirst.mockResolvedValueOnce({
+      id: 'branch-year-1',
+      year: '2026/2027',
+      isActive: true,
+      branchId: 'branch-1',
+    });
+    prisma.teacherAssignment.findMany.mockResolvedValueOnce([
+      {
+        id: 'assign-1',
+        teacherId: 'teacher-1',
+        classId: VALID_CLASS_ID,
+        sectionId: null,
+        academicYearId: 'branch-year-1',
+        subject: { id: 'subj-1', name: 'Herrega' },
+        class: {
+          id: VALID_CLASS_ID,
+          name: 'Grade 3',
+          academicYearId: 'branch-year-1',
+          students: [],
+          sections: [
+            {
+              id: 'sec-a',
+              name: 'A',
+              academicYearId: 'legacy-year-0',
+              enrollments: [
+                {
+                  academicYearId: 'branch-year-1',
+                  student: {
+                    id: VALID_STUDENT_ID,
+                    studentId: 'STU/0001/19',
+                    user: { id: 'u-1', name: 'Student One', email: 's1@school.test' },
+                    guardians: [],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const res = await request(app)
+      .get('/api/assignments/me')
+      .set('Cookie', [teacherCookie]);
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.academicYear.findFirst).toHaveBeenCalledWith({
+      where: { isActive: true, branchId: 'branch-1' },
+    });
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0].class.sections).toEqual([
+      { _id: 'sec-a', id: 'sec-a', name: 'A' },
+    ]);
+    expect(res.body[0].class.students).toHaveLength(1);
+    expect(res.body[0].class.students[0].sectionName).toBe('A');
   });
 });
