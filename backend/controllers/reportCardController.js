@@ -937,11 +937,13 @@ const submitToAdmin = async (req, res) => {
 
     // For Teacher role, verify the requesting teacher is the homeroom teacher
     // for the class(es) that own the submitted report cards
+    let actingTeacherProfile = null;
     if (req.user.role === 'Teacher') {
       const teacherProfile = await getTeacherProfileByUserId(getActorId(req));
       if (!teacherProfile) {
         return res.status(404).json({ message: 'Teacher profile not found.' });
       }
+      actingTeacherProfile = teacherProfile;
 
       // For each card, verify the teacher is the homeroom teacher for that student's class/section
       for (const card of targetCards) {
@@ -970,6 +972,7 @@ const submitToAdmin = async (req, res) => {
     const academicYearId = targetCards[0]?.academicYearId;
     const semesterId = targetCards[0]?.semesterId;
     const actorId = getActorId(req);
+    const approverId = actingTeacherProfile?.id || actorId;
 
     // Auto-approve any pending grades for these students when Homeroom Teacher submits report cards to Branch Admin
     if (studentIds.length > 0 && academicYearId) {
@@ -984,7 +987,7 @@ const submitToAdmin = async (req, res) => {
         data: {
           submissionStatus: 'ApprovedByHomeroom',
           approvedAt: now,
-          ...(actorId ? { approvedById: actorId } : {}),
+          ...(approverId ? { approvedById: approverId } : {}),
         },
       });
     }

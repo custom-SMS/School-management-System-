@@ -256,14 +256,50 @@ export default function GradesContent({ canEdit = false }) {
     return () => { active = false; };
   }, [selectedClass?._id, activeSemester?.id]);
 
+  const buildStudentCourseRows = useCallback((studentId, existingGrades = [], subjectsList = [], klass = selectedClass) => {
+    const fallbackClassId = klass?._id || klass?.id || existingGrades[0]?.class || '';
+    const byNorm = new Map();
+    const rows = (existingGrades || []).map((g) => {
+      const subjLabel = String(g.subject || 'General').trim();
+      byNorm.set(subjLabel.toLowerCase(), true);
+      return {
+        ...g,
+        classRef: g.classRef || (klass ? { _id: klass._id, id: klass._id, name: klass.name } : null),
+      };
+    });
+
+    (subjectsList || []).forEach((subjName) => {
+      const cleanName = String(subjName || '').trim();
+      const norm = cleanName.toLowerCase();
+      if (!cleanName || byNorm.has(norm)) return;
+      byNorm.set(norm, true);
+      rows.push({
+        _id: `ungraded::${cleanName}`,
+        isVirtualUngraded: true,
+        student: studentId,
+        class: fallbackClassId,
+        subject: cleanName,
+        marks: {},
+        submissionStatus: 'NotGraded',
+        total: null,
+        percentage: null,
+        isGraded: false,
+        classRef: klass ? { _id: klass._id, id: klass._id, name: klass.name } : null,
+        semester: summarySemester || activeSemester || null,
+      });
+    });
+
+    return rows.sort((a, b) => String(a.subject || '').localeCompare(String(b.subject || '')));
+  }, [selectedClass, summarySemester, activeSemester]);
+
   const studentSubjectGradeMap = useMemo(() => {
     const map = new Map();
     summaryGrades.forEach((g) => {
       const sid = g.student;
-      const subj = g.subject || 'General';
+      const subjKey = String(g.subject || 'General').trim().toLowerCase();
       if (!sid) return;
       if (!map.has(sid)) map.set(sid, new Map());
-      map.get(sid).set(subj, g);
+      map.get(sid).set(subjKey, g);
     });
     return map;
   }, [summaryGrades]);
@@ -311,16 +347,11 @@ export default function GradesContent({ canEdit = false }) {
     setExpandedGradeIds(new Set());
     setEditingId(null);
 
-    // Use already-loaded class summary grades for instant 0ms open (zero extra network wait)
-    const preloaded = summaryGrades
-      .filter((g) => g.student === student._id)
-      .map((g) => ({
-        ...g,
-        classRef: g.classRef || (selectedClass ? { _id: selectedClass._id, id: selectedClass._id, name: selectedClass.name } : null),
-      }));
+    // Use already-loaded class summary grades merged with all registered subjects
+    const preloaded = summaryGrades.filter((g) => g.student === student._id);
 
     if (preloaded.length > 0 || !loadingSummary) {
-      setStudentGrades(preloaded);
+      setStudentGrades(buildStudentCourseRows(student._id, preloaded, summarySubjects, selectedClass));
       setLoadingStudentGrades(false);
       return;
     }
@@ -328,10 +359,10 @@ export default function GradesContent({ canEdit = false }) {
     setStudentGrades([]);
     setLoadingStudentGrades(true);
     axios.get(`/classroom/grades/student/${student._id}`)
-      .then((r) => setStudentGrades(r.data || []))
+      .then((r) => setStudentGrades(buildStudentCourseRows(student._id, r.data || [], summarySubjects, selectedClass)))
       .catch(() => toast.error('Failed to load student grades.'))
       .finally(() => setLoadingStudentGrades(false));
-  }, [summaryGrades, selectedClass, loadingSummary]);
+  }, [summaryGrades, summarySubjects, selectedClass, loadingSummary, buildStudentCourseRows]);
 
   const toggleDetails = (gradeId) => {
     setExpandedGradeIds((prev) => {
@@ -394,26 +425,43 @@ export default function GradesContent({ canEdit = false }) {
       // Build marks object using component names as keys
       const marks = {};
       components.forEach(c => { marks[c.field] = editMarks[c.field] ?? null; });
+      const targetClassId = grade.class || selectedClass?._id;
+      const targetSemesterId = grade.semester?.id || summarySemester?.id || activeSemester?.id || undefined;
 
       await axios.post('/classroom/grades', {
-        classId: grade.class,
+        classId: targetClassId,
         subject: grade.subject || 'General',
+        semesterId: targetSemesterId,
         gradesData: [{ student: selectedStudent._id, marks }],
       }, {
         headers: historicalEditEnabled && historicalReason ? { 'x-modification-reason': historicalReason } : {}
       });
       toast.success('Grade saved.');
       setEditingId(null);
-      // Reload student grades from server to ensure correct data
-      axios.get(`/classroom/grades/student/${selectedStudent._id}`, { headers: { 'x-no-cache': '1' } })
-        .then((r) => {
-          const freshList = r.data || [];
-          setStudentGrades(freshList);
-          setSummaryGrades((prev) =>
-            prev.map((g) => freshList.find((fg) => fg._id === g._id) || g),
-          );
-        })
-        .catch(() => toast.error('Failed to reload grades.'));
+      if (selectedClass?._id) {
+        try {
+          const refreshed = await axios.get(`/classroom/grades/class-summary/${selectedClass._id}`, {
+            params: targetSemesterId ? { semesterId: targetSemesterId } : undefined,
+            headers: { 'x-no-cache': '1' },
+          });
+          const freshSubjects = Array.isArray(refreshed.data?.subjects) ? refreshed.data.subjects : summarySubjects;
+          const freshGrades = Array.isArray(refreshed.data?.grades) ? refreshed.data.grades : [];
+          setSummarySemester(refreshed.data?.semester || null);
+          setSummarySubjects(freshSubjects);
+          setSummaryGrades(freshGrades);
+          const studentFresh = freshGrades.filter((g) => g.student === selectedStudent._id);
+          setStudentGrades(buildStudentCourseRows(selectedStudent._id, studentFresh, freshSubjects, selectedClass));
+        } catch {
+          toast.error('Failed to reload grades.');
+        }
+      } else {
+        axios.get(`/classroom/grades/student/${selectedStudent._id}`, { headers: { 'x-no-cache': '1' } })
+          .then((r) => {
+            const freshList = r.data || [];
+            setStudentGrades(buildStudentCourseRows(selectedStudent._id, freshList, summarySubjects, selectedClass));
+          })
+          .catch(() => toast.error('Failed to reload grades.'));
+      }
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to save grade.');
     } finally {
@@ -556,21 +604,26 @@ export default function GradesContent({ canEdit = false }) {
                   const isEditing = editingId === grade._id;
                   const isExpanded = expandedGradeIds.has(grade._id) || isEditing;
                   const displayMarks = isEditing ? editMarks : (grade.marks || {});
-                  const totalScore = Number(grade.percentage ?? grade.total ?? 0);
+                  const hasScore = grade.isGraded !== false && grade.percentage != null && Number.isFinite(Number(grade.percentage));
+                  const totalScore = hasScore ? Number(grade.percentage ?? grade.total ?? 0) : null;
                   const passMark = Number(gradingConfig.passMark ?? 50);
-                  const isPassed = totalScore >= passMark;
+                  const isPassed = hasScore && totalScore >= passMark;
                   const status = grade.submissionStatus || 'Draft';
                   const statusBadge =
                     status === 'ApprovedByHomeroom'
                       ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
                       : status === 'SubmittedToHomeroom'
                       ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                      : status === 'NotGraded'
+                      ? 'bg-slate-50 text-slate-400 ring-slate-300/40'
                       : 'bg-slate-100 text-slate-600 ring-slate-500/20';
                   const statusLabel =
                     status === 'ApprovedByHomeroom'
                       ? 'Approved'
                       : status === 'SubmittedToHomeroom'
                       ? 'Submitted'
+                      : status === 'NotGraded'
+                      ? 'Not Graded'
                       : 'Draft';
 
                   return (
@@ -589,14 +642,26 @@ export default function GradesContent({ canEdit = false }) {
                           </span>
                         </td>
                         <td className="px-4 py-3.5 text-center font-black tabular-nums text-slate-900">
-                          {totalScore.toFixed(1)} <span className="text-xs font-normal text-slate-400">/ 100</span>
+                          {hasScore ? (
+                            <>
+                              {totalScore.toFixed(1)} <span className="text-xs font-normal text-slate-400">/ 100</span>
+                            </>
+                          ) : (
+                            <span className="font-semibold text-slate-400">—</span>
+                          )}
                         </td>
                         <td className="px-4 py-3.5 text-center">
-                          <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                            isPassed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
-                          }`}>
-                            {isPassed ? 'Pass' : 'Fail'}
-                          </span>
+                          {hasScore ? (
+                            <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              isPassed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                            }`}>
+                              {isPassed ? 'Pass' : 'Fail'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500">
+                              Pending
+                            </span>
+                          )}
                         </td>
                         <td className="px-5 py-3.5 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-2">
@@ -607,7 +672,7 @@ export default function GradesContent({ canEdit = false }) {
                             >
                               {isExpanded ? 'Hide Details' : 'Show Details'}
                             </button>
-                            {canEdit && canEditEffective && status !== 'Draft' && !isEditing && (
+                            {canEdit && canEditEffective && (status === 'SubmittedToHomeroom' || status === 'ApprovedByHomeroom') && !isEditing && (
                               <button
                                 type="button"
                                 onClick={() => handleRecallGrade(grade)}
@@ -842,8 +907,8 @@ export default function GradesContent({ canEdit = false }) {
                 {paginatedClassRows.map((row) => {
                   const subjMap = studentSubjectGradeMap.get(row.student._id);
                   const gradedTotals = summarySubjects
-                    .map((subj) => subjMap?.get(subj))
-                    .filter(Boolean)
+                    .map((subj) => subjMap?.get(String(subj).trim().toLowerCase()))
+                    .filter((g) => g && g.isGraded !== false && g.percentage != null && Number.isFinite(Number(g.percentage)))
                     .map((g) => Number(g.percentage ?? g.total ?? 0));
                   const avg = gradedTotals.length > 0
                     ? (gradedTotals.reduce((a, b) => a + b, 0) / gradedTotals.length).toFixed(1)
@@ -861,8 +926,8 @@ export default function GradesContent({ canEdit = false }) {
                         </button>
                       </td>
                       {summarySubjects.map((subj) => {
-                        const g = subjMap?.get(subj);
-                        if (!g) {
+                        const g = subjMap?.get(String(subj).trim().toLowerCase());
+                        if (!g || g.isGraded === false || g.percentage == null || !Number.isFinite(Number(g.percentage))) {
                           return (
                             <td key={subj} className="px-3 py-3.5 text-center text-xs text-slate-300">
                               —

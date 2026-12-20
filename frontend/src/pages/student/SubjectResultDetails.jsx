@@ -263,7 +263,13 @@ export default function SubjectResultDetails() {
 
   const percentage = summary.percentage ?? summary.bestPercentage;
 
-  const passStatus = percentage != null ? (percentage >= passMark ? 'Pass' : 'Fail') : '—';
+  const allAssessmentsCompleted = assessments.length > 0 && assessments.every((a) => a.score != null);
+
+  const passStatus = allAssessmentsCompleted && percentage != null
+    ? (percentage >= passMark ? 'Pass' : 'Fail')
+    : assessments.some((a) => a.score != null)
+    ? 'In Progress'
+    : '—';
 
 
 

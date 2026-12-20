@@ -4,11 +4,21 @@ jest.mock('../prisma', () => ({
   $connect: jest.fn().mockResolvedValue(undefined),
   $disconnect: jest.fn().mockResolvedValue(undefined),
   $queryRawUnsafe: jest.fn(),
+  $executeRawUnsafe: jest.fn(),
   systemSetting: {
     findUnique: jest.fn(),
   },
   class: {
     findUnique: jest.fn(),
+  },
+  classSubject: {
+    findMany: jest.fn(),
+  },
+  subject: {
+    findMany: jest.fn(),
+  },
+  timetable: {
+    findMany: jest.fn(),
   },
   section: {
     findMany: jest.fn(),
@@ -517,5 +527,173 @@ describe('Grade Submission Control & Recall API', () => {
     ]);
     expect(res.body[0].class.students).toHaveLength(1);
     expect(res.body[0].class.students[0].sectionName).toBe('A');
+  });
+
+  it('includes ClassSubject links on GET /api/assignments/me when no TeacherAssignment row exists', async () => {
+    const teacherCookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.academicYear.findFirst.mockResolvedValueOnce({
+      id: VALID_YEAR_ID,
+      year: '2026/2027',
+      isActive: true,
+      branchId: 'branch-1',
+    });
+    prisma.teacherAssignment.findMany.mockResolvedValueOnce([]);
+    prisma.classSubject.findMany.mockResolvedValueOnce([
+      {
+        teacherId: 'teacher-1',
+        classId: VALID_CLASS_ID,
+        subjectId: 'subj-chem',
+        subject: { id: 'subj-chem', name: 'Chemistry' },
+        class: {
+          id: VALID_CLASS_ID,
+          name: 'Grade 10',
+          academicYearId: VALID_YEAR_ID,
+          students: [],
+          sections: [
+            {
+              id: 'sec-a',
+              name: 'A',
+              academicYearId: VALID_YEAR_ID,
+              enrollments: [],
+            },
+          ],
+        },
+      },
+    ]);
+
+    const res = await request(app)
+      .get('/api/assignments/me')
+      .set('Cookie', [teacherCookie]);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0].class.subject).toBe('Chemistry');
+    expect(res.body[0].class.sections).toEqual([{ _id: 'sec-a', id: 'sec-a', name: 'A' }]);
+  });
+
+  it('returns all registered courses on GET /api/classroom/grades/class-summary/:classId for SuperAdmin and BranchAdmin even before grades exist', async () => {
+    const branchAdminCookie = createAuthCookie({
+      _id: 'user-branch-admin',
+      role: 'Admin',
+      scopeType: 'BranchAdmin',
+      branchId: 'branch-1',
+    });
+    prisma.class.findUnique
+      .mockResolvedValueOnce({
+        id: VALID_CLASS_ID,
+        name: 'Grade 3',
+        grade: 'Grade 3',
+        branchId: 'branch-1',
+        academicYearId: VALID_YEAR_ID,
+      })
+      .mockResolvedValueOnce({
+        students: [],
+        sections: [
+          {
+            id: 'sec-a',
+            name: 'A',
+            enrollments: [
+              {
+                student: {
+                  id: VALID_STUDENT_ID,
+                  studentId: 'STU/0001/19',
+                  user: { id: 'u-1', name: 'Salmaan Student' },
+                },
+              },
+            ],
+          },
+        ],
+      });
+    prisma.grade.findMany.mockResolvedValueOnce([
+      {
+        id: 'grade-herrega',
+        studentId: VALID_STUDENT_ID,
+        classId: VALID_CLASS_ID,
+        subject: 'Herrega',
+        teacherId: 'user-teacher-1',
+        quiz: 0,
+        assignment: null,
+        test: null,
+        midterm: null,
+        final: null,
+        componentScores: { Quiz: 0, Final: null },
+        maxTotal: 100,
+        total: 0,
+        percentage: 0,
+        submissionStatus: 'Draft',
+        createdAt: new Date('2026-12-19T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-19T10:00:00.000Z'),
+      },
+      {
+        id: 'grade-empty-draft',
+        studentId: VALID_STUDENT_ID,
+        classId: VALID_CLASS_ID,
+        subject: 'Amharic',
+        teacherId: 'user-teacher-1',
+        quiz: null,
+        assignment: null,
+        test: null,
+        midterm: null,
+        final: null,
+        componentScores: { Quiz: null, Final: null },
+        maxTotal: 100,
+        total: 0,
+        percentage: 0,
+        submissionStatus: 'Draft',
+        createdAt: new Date('2026-12-19T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-19T10:00:00.000Z'),
+      },
+    ]);
+    prisma.classSubject.findMany.mockResolvedValueOnce([
+      { subject: { id: 's-1', name: 'Herrega' } },
+      { subject: { id: 's-2', name: 'English' } },
+    ]);
+    prisma.subject.findMany.mockResolvedValueOnce([
+      { id: 's-3', name: 'Gadaa', gradesOffered: ['Grade 3'] },
+      { id: 's-4', name: 'Physics', gradesOffered: ['Grade 10'] },
+    ]);
+    prisma.timetable.findMany.mockResolvedValueOnce([
+      { subject: { id: 's-5', name: 'Amharic' } },
+    ]);
+
+    const res = await request(app)
+      .get(`/api/classroom/grades/class-summary/${VALID_CLASS_ID}?semesterId=${VALID_SEM_ID}`)
+      .set('Cookie', [branchAdminCookie]);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.subjects).toEqual(['Amharic', 'English', 'Gadaa', 'Herrega']);
+    const herrega = res.body.grades.find((g) => g.subject === 'Herrega');
+    const amharic = res.body.grades.find((g) => g.subject === 'Amharic');
+    expect(herrega.isGraded).toBe(true);
+    expect(herrega.percentage).toBe(0);
+    expect(amharic.isGraded).toBe(false);
+    expect(amharic.percentage).toBeNull();
+  });
+
+  it('allows section homeroom teacher to approve SubmittedToHomeroom grades on POST /api/classroom/grades/approve', async () => {
+    const teacherCookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.$queryRawUnsafe.mockResolvedValueOnce([{ id: 'g-1' }]);
+    prisma.$executeRawUnsafe.mockResolvedValueOnce(1);
+    prisma.grade.findMany.mockResolvedValueOnce([]);
+
+    const res = await request(app)
+      .post('/api/classroom/grades/approve')
+      .set('Cookie', [teacherCookie])
+      .send({ gradeIds: ['g-1'] });
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalled();
+    const [sql, ...params] = prisma.$queryRawUnsafe.mock.calls[0];
+    expect(sql).toContain('homeroomTeacherId');
+    expect(params).toEqual(['g-1', 'teacher-1', 'SubmittedToHomeroom']);
+    expect(prisma.$executeRawUnsafe).toHaveBeenCalled();
   });
 });
