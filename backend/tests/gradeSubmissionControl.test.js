@@ -10,6 +10,7 @@ jest.mock('../prisma', () => ({
   },
   class: {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
   },
   classSubject: {
     findMany: jest.fn(),
@@ -22,6 +23,14 @@ jest.mock('../prisma', () => ({
   },
   section: {
     findMany: jest.fn(),
+  },
+  attendance: {
+    findFirst: jest.fn(),
+    findMany: jest.fn(),
+    count: jest.fn(),
+  },
+  attendanceRecord: {
+    groupBy: jest.fn(),
   },
   teacher: {
     findUnique: jest.fn(),
@@ -41,6 +50,7 @@ jest.mock('../prisma', () => ({
   enrollment: {
     findFirst: jest.fn(),
     findMany: jest.fn(),
+    count: jest.fn(),
   },
   student: {
     findMany: jest.fn(),
@@ -50,6 +60,7 @@ jest.mock('../prisma', () => ({
   },
   grade: {
     findMany: jest.fn(),
+    aggregate: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
     updateMany: jest.fn(),
@@ -695,5 +706,68 @@ describe('Grade Submission Control & Recall API', () => {
     expect(sql).toContain('homeroomTeacherId');
     expect(params).toEqual(['g-1', 'teacher-1', 'SubmittedToHomeroom']);
     expect(prisma.$executeRawUnsafe).toHaveBeenCalled();
+  });
+
+  it('returns actual assigned subject names instead of General on GET /api/stats/teacher/me', async () => {
+    const teacherCookie = createAuthCookie({
+      _id: 'user-teacher-1',
+      role: 'Teacher',
+      branchId: 'branch-1',
+    });
+    prisma.teacher.findUnique.mockResolvedValueOnce({
+      id: 'teacher-1',
+      teacherId: 'TCH/001',
+      subject: 'Chemistry',
+      user: { id: 'user-teacher-1', name: 'Teacher One', email: 't1@school.test', role: 'Teacher' },
+    });
+    prisma.class.findMany.mockResolvedValueOnce([]);
+    prisma.teacherAssignment.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'ta-1',
+          classId: VALID_CLASS_ID,
+          sectionId: null,
+          subjectId: 'subj-1',
+          assignmentType: 'SubjectTeacher',
+          subject: { id: 'subj-1', name: 'Herrega' },
+          class: {
+            id: VALID_CLASS_ID,
+            name: 'Grade 3',
+            subject: 'General',
+            stream: null,
+            sections: [],
+          },
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    prisma.section.findMany.mockResolvedValueOnce([]);
+    prisma.classSubject.findMany
+      .mockResolvedValueOnce([
+        {
+          subject: { id: 'subj-2', name: 'Physics' },
+          class: {
+            id: VALID_CLASS_ID,
+            name: 'Grade 3',
+            subject: 'General',
+            stream: null,
+            sections: [],
+          },
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    prisma.attendanceRecord.groupBy.mockResolvedValueOnce([]);
+    prisma.grade.aggregate.mockResolvedValueOnce({ _avg: { percentage: null }, _count: 0 });
+    prisma.attendance.findFirst.mockResolvedValueOnce(null);
+    prisma.attendance.count.mockResolvedValueOnce(0);
+    prisma.grade.findMany.mockResolvedValueOnce([]);
+    prisma.attendance.findMany.mockResolvedValueOnce([]);
+
+    const res = await request(app)
+      .get('/api/stats/teacher/me')
+      .set('Cookie', [teacherCookie]);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.classSummaries).toHaveLength(1);
+    expect(res.body.classSummaries[0].subject).toBe('Physics, Herrega');
   });
 });

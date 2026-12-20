@@ -617,6 +617,12 @@ const getTeacherPortalStats = async (req, res) => {
           ...(hasTeacherAssignmentSectionId ? { sectionId: true } : {}),
           subjectId: true,
           assignmentType: true,
+          subject: {
+            select: {
+              id: true,
+              name: true
+            }
+          },
           class: {
             select: {
               id: true,
@@ -654,6 +660,12 @@ const getTeacherPortalStats = async (req, res) => {
       prisma.classSubject.findMany({
         where: { teacherId: teacher.id },
         select: {
+          subject: {
+            select: {
+              id: true,
+              name: true
+            }
+          },
           class: {
             select: {
               id: true,
@@ -738,9 +750,22 @@ const getTeacherPortalStats = async (req, res) => {
       }
     });
 
+    const assignedSubjectsByClass = new Map();
+    const recordAssignedSubject = (classId, subjectName) => {
+      const clean = String(subjectName || '').trim();
+      if (!classId || !clean || clean.toLowerCase() === 'general') return;
+      if (!assignedSubjectsByClass.has(classId)) assignedSubjectsByClass.set(classId, new Map());
+      const map = assignedSubjectsByClass.get(classId);
+      const norm = clean.toLowerCase();
+      if (!map.has(norm)) map.set(norm, clean);
+    };
+
     classSubjectDocs.forEach((cs) => {
       if (cs.class?.id && !classMap.has(cs.class.id)) {
         classMap.set(cs.class.id, cs.class);
+      }
+      if (cs.class?.id && cs.subject?.name) {
+        recordAssignedSubject(cs.class.id, cs.subject.name);
       }
     });
 
@@ -769,10 +794,22 @@ const getTeacherPortalStats = async (req, res) => {
           return; // Skip stale class-wide assignment if subject teacher was changed/cleared in ClassSubject
         }
       }
+      if (assignment.subject?.name) {
+        recordAssignedSubject(cid, assignment.subject.name);
+      }
       if (!classMap.has(cid)) {
         classMap.set(cid, assignment.class);
       }
     });
+
+    const resolveClassSubjectLabel = (klass, isHomeroomClass = false) => {
+      const map = assignedSubjectsByClass.get(klass.id);
+      const assigned = map ? Array.from(map.values()) : [];
+      if (assigned.length > 0) return assigned.join(', ');
+      const raw = String(klass.subject || '').trim();
+      if (raw && raw.toLowerCase() !== 'general') return normalizeClassLabel(raw);
+      return isHomeroomClass ? 'Homeroom' : normalizeClassLabel(raw);
+    };
 
     // Deduplicate classes by ID to prevent duplicates from multiple sources
     const uniqueClasses = new Map();
@@ -858,7 +895,7 @@ const getTeacherPortalStats = async (req, res) => {
         return {
           classId: klass.id,
           className: normalizeClassLabel(klass.name),
-          subject: normalizeClassLabel(klass.subject),
+          subject: resolveClassSubjectLabel(klass, isHomeroom),
           stream: klass.stream || '',
           studentCount,
           attendanceSessions: attendanceCount,
@@ -876,7 +913,7 @@ const getTeacherPortalStats = async (req, res) => {
         return {
           classId: klass.id,
           className: normalizeClassLabel(klass.name),
-          subject: normalizeClassLabel(klass.subject),
+          subject: resolveClassSubjectLabel(klass, homeroomClassIds.has(klass.id)),
           stream: klass.stream || '',
           studentCount: 0,
           attendanceSessions: 0,
