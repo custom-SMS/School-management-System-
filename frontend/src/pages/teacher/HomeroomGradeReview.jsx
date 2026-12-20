@@ -307,6 +307,7 @@ export default function HomeroomGradeReview() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const classId = params.get('classId');
+  const sectionId = params.get('sectionId');
   const { activeSemester, selectedBranchId } = useBranch();
   const { user } = useAuth();
   const { homeroomSubmissionOpen, loaded: submissionStatusLoaded } = useSubmissionWindows();
@@ -324,7 +325,7 @@ export default function HomeroomGradeReview() {
     isLoading: homeroomLoading,
     isError: homeroomError,
     error: homeroomErr,
-  } = useHomeroomDataQuery(classId, activeYear?.id, activeSemester?.id);
+  } = useHomeroomDataQuery(classId, activeYear?.id, activeSemester?.id, sectionId);
   const invalidateHomeroom = useInvalidateHomeroomData();
 
   const loading = homeroomLoading;

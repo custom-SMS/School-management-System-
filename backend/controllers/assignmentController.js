@@ -576,8 +576,8 @@ const getMyAssignments = async (req, res) => {
       return res.status(404).json({ message: 'Teacher profile not found' });
     }
 
-    // Get active academic year (using shared resolver for consistent ordering)
-    const activeYear = await getActiveAcademicYear();
+    // Resolve active academic year with teacher branch awareness
+    const activeYear = await getActiveAcademicYear({ branchId: teacher.branchId || undefined });
 
     const assignments = await prisma.teacherAssignment.findMany({
       where: {
@@ -594,7 +594,7 @@ const getMyAssignments = async (req, res) => {
               }
             },
             sections: {
-              where: activeYear ? { academicYearId: activeYear.id } : {},
+              orderBy: { name: 'asc' },
               include: {
                 enrollments: {
                   where: { status: { in: ['Enrolled', 'Promoted', 'Repeated'] } },
@@ -621,14 +621,26 @@ const getMyAssignments = async (req, res) => {
       let formattedSections = [];
 
       if (cls) {
+        const allClassSections = cls.sections || [];
+        const preferredYearId = cls.academicYearId || activeYear?.id || null;
+        const yearMatchingSections = preferredYearId
+          ? allClassSections.filter((s) => s.academicYearId === preferredYearId)
+          : allClassSections;
+        const effectiveSections = yearMatchingSections.length > 0 ? yearMatchingSections : allClassSections;
+
         const scopedSections = assignment.sectionId
-          ? (cls.sections || []).filter((s) => s.id === assignment.sectionId)
-          : (cls.sections || []);
+          ? effectiveSections.filter((s) => s.id === assignment.sectionId)
+          : effectiveSections;
 
         // Map student to section metadata
         const studentToSection = new Map();
         scopedSections.forEach(section => {
-          (section.enrollments || []).forEach(e => {
+          const allEnrollments = section.enrollments || [];
+          const yearEnrollments = preferredYearId
+            ? allEnrollments.filter((e) => !e.academicYearId || e.academicYearId === preferredYearId)
+            : allEnrollments;
+          const activeEnrollments = yearEnrollments.length > 0 ? yearEnrollments : allEnrollments;
+          activeEnrollments.forEach(e => {
             if (e.student) {
               studentToSection.set(e.student.id, {
                 sectionId: section.id,
@@ -640,7 +652,14 @@ const getMyAssignments = async (req, res) => {
 
         // Prefer students from section enrollments; fall back to direct M2M
         const enrolledStudents = scopedSections
-          .flatMap(section => (section.enrollments || []).map(e => e.student).filter(Boolean));
+          .flatMap(section => {
+            const allEnrollments = section.enrollments || [];
+            const yearEnrollments = preferredYearId
+              ? allEnrollments.filter((e) => !e.academicYearId || e.academicYearId === preferredYearId)
+              : allEnrollments;
+            const activeEnrollments = yearEnrollments.length > 0 ? yearEnrollments : allEnrollments;
+            return activeEnrollments.map(e => e.student).filter(Boolean);
+          });
 
         const source = enrolledStudents.length > 0 ? enrolledStudents : (assignment.sectionId ? [] : (cls.students || []));
 
