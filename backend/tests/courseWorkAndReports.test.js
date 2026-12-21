@@ -284,4 +284,72 @@ describe('Material Branch Isolation & Attendance Report', () => {
       status: 'Absent',
     });
   });
+
+  it('filters class attendance details by month when month query param is provided', async () => {
+    const branchAdminCookie = createAuthCookie({
+      _id: 'branch-admin-1',
+      role: 'Admin',
+      scopeType: 'BranchAdmin',
+      branchId: 'branch-1',
+    });
+
+    prisma.class.findUnique.mockResolvedValueOnce({
+      id: 'class-1',
+      name: 'Grade 9',
+      subject: 'General',
+      grade: 'Grade 9',
+      stream: '',
+      branchId: 'branch-1',
+      academicYearId: 'year-1',
+      branch: { id: 'branch-1', name: 'Main Campus' },
+    });
+
+    prisma.attendance.findMany
+      .mockResolvedValueOnce([
+        { date: '2026-12-14T08:00:00.000Z' },
+        { date: '2026-12-03T08:00:00.000Z' },
+        { date: '2026-11-20T08:00:00.000Z' },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'att-nov',
+          date: '2026-11-20T08:00:00.000Z',
+          locked: false,
+          unlocked: false,
+          recordedBy: { id: 'u1', name: 'Teacher A', role: 'Teacher' },
+          records: [
+            {
+              id: 'r-nov',
+              studentId: 's1',
+              status: 'Present',
+              student: { id: 's1', studentId: 'STU-001', grade: 'Grade 9', user: { name: 'Abebe' } },
+            },
+          ],
+        },
+      ]);
+
+    prisma.section.findMany.mockResolvedValueOnce([]);
+    prisma.enrollment.findMany.mockResolvedValueOnce([]);
+
+    const res = await request(app)
+      .get('/api/reports/attendance/class-1?month=2026-11')
+      .set('Cookie', [branchAdminCookie]);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.selectedMonth).toBe('2026-11');
+    expect(res.body.availableMonths).toEqual(['2026-12', '2026-11']);
+    expect(res.body.sessions).toHaveLength(1);
+    expect(res.body.sessions[0].id).toBe('att-nov');
+    expect(prisma.attendance.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          classId: 'class-1',
+          date: {
+            gte: new Date('2026-11-01T00:00:00.000Z'),
+            lt: new Date('2026-12-01T00:00:00.000Z'),
+          },
+        }),
+      })
+    );
+  });
 });

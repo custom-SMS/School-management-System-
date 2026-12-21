@@ -243,4 +243,80 @@ describe('ReportCards loading state', () => {
 
     openSpy.mockRestore();
   });
+
+  it('paginates Class Overview at 15 students per page and filters by name or student ID', async () => {
+    const cards = Array.from({ length: 18 }, (_, i) => {
+      const n = i + 1;
+      const padded = String(n).padStart(2, '0');
+      return {
+        id: `rc-${n}`,
+        studentId: `stu-${n}`,
+        student: {
+          studentId: `STU/${padded}`,
+          user: { name: `Student ${padded}` },
+        },
+        averageScore: 80,
+        rank: n,
+        attendancePercentage: 100,
+        attendancePresent: 10,
+        attendanceAbsent: 0,
+        attendanceLate: 0,
+        status: 'Pass',
+        workflowStatus: 'Draft',
+      };
+    });
+
+    axios.get.mockImplementation((url) => {
+      if (url === '/academic-years') {
+        return Promise.resolve({
+          data: [{ id: 'yr-1', year: '2026/2027', isActive: true, semesters: [{ id: 'sem-1', name: 'Semester 1', order: 1, isActive: true }] }],
+        });
+      }
+      if (url === '/classroom/classes') {
+        return Promise.resolve({ data: [{ id: 'cls-1', name: 'Grade 1', sections: [] }] });
+      }
+      if (url.startsWith('/report-cards/class/')) {
+        return Promise.resolve({ data: cards });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(
+      <MemoryRouter>
+        <ReportCards />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Student 01')).toBeInTheDocument();
+    });
+
+    // Page 1 shows 15 items; Student 16 is on page 2
+    expect(screen.getByText('Student 15')).toBeInTheDocument();
+    expect(screen.queryByText('Student 16')).not.toBeInTheDocument();
+    expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
+
+    // Go to Page 2
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Student 16')).toBeInTheDocument();
+    expect(screen.getByText('Student 18')).toBeInTheDocument();
+    expect(screen.queryByText('Student 01')).not.toBeInTheDocument();
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
+
+    // Search by ID finds Student 03 (resets page & preserves /18 rank)
+    const searchInput = screen.getByLabelText('Search class report cards');
+    fireEvent.change(searchInput, { target: { value: 'STU/03' } });
+    expect(screen.getByText('Student 03')).toBeInTheDocument();
+    expect(screen.getByText('3/18')).toBeInTheDocument();
+    expect(screen.getByText('1 of 18 students')).toBeInTheDocument();
+
+    // Non-matching query
+    fireEvent.change(searchInput, { target: { value: 'NoSuchStudent' } });
+    expect(screen.getByText(/No students match/i)).toBeInTheDocument();
+
+    // Clear search restores paginated list
+    fireEvent.click(screen.getByLabelText('Clear search'));
+    expect(screen.getByText('Student 01')).toBeInTheDocument();
+    expect(screen.getByText('18 of 18 students')).toBeInTheDocument();
+  });
 });
