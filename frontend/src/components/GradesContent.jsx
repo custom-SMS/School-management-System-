@@ -25,6 +25,21 @@ const clampMark = (value, max = 100) => {
   return n;
 };
 
+const isSubjectGradeComplete = (grade, components) => {
+  if (!grade || grade.isVirtualUngraded || grade.isGraded === false) return false;
+  const marks = grade.marks;
+  if (!marks || typeof marks !== 'object') return false;
+  if (!Array.isArray(components) || components.length === 0) {
+    return grade.percentage != null && Number.isFinite(Number(grade.percentage));
+  }
+  return components.every((c) => {
+    const val = marks[c.field];
+    if (val === null || val === undefined || val === '') return false;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0;
+  });
+};
+
 // ─── component ────────────────────────────────────────────────────────────────
 export default function GradesContent({ canEdit = false }) {
   const { selectedBranchId, branches, switchBranch, canSwitchBranch, activeSemester } = useBranch();
@@ -605,9 +620,10 @@ export default function GradesContent({ canEdit = false }) {
                   const isExpanded = expandedGradeIds.has(grade._id) || isEditing;
                   const displayMarks = isEditing ? editMarks : (grade.marks || {});
                   const hasScore = grade.isGraded !== false && grade.percentage != null && Number.isFinite(Number(grade.percentage));
+                  const isComplete = isSubjectGradeComplete(grade, components);
                   const totalScore = hasScore ? Number(grade.percentage ?? grade.total ?? 0) : null;
                   const passMark = Number(gradingConfig.passMark ?? 50);
-                  const isPassed = hasScore && totalScore >= passMark;
+                  const isPassed = isComplete && hasScore && totalScore >= passMark;
                   const status = grade.submissionStatus || 'Draft';
                   const statusBadge =
                     status === 'ApprovedByHomeroom'
@@ -651,7 +667,7 @@ export default function GradesContent({ canEdit = false }) {
                           )}
                         </td>
                         <td className="px-4 py-3.5 text-center">
-                          {hasScore ? (
+                          {isComplete && hasScore ? (
                             <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
                               isPassed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                             }`}>
@@ -935,7 +951,13 @@ export default function GradesContent({ canEdit = false }) {
                           );
                         }
                         const score = Number(g.percentage ?? g.total ?? 0);
+                        const isComplete = isSubjectGradeComplete(g, components);
                         const passed = score >= passMark;
+                        const pillTone = !isComplete
+                          ? 'bg-slate-100 text-slate-700'
+                          : passed
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-rose-50 text-rose-700';
                         const dotColor =
                           g.submissionStatus === 'ApprovedByHomeroom'
                             ? 'bg-emerald-500'
@@ -945,10 +967,8 @@ export default function GradesContent({ canEdit = false }) {
                         return (
                           <td key={subj} className="px-3 py-3.5 text-center">
                             <span
-                              title={`${subj}: ${score.toFixed(1)}/100 (${g.submissionStatus || 'Draft'})`}
-                              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
-                                passed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
-                              }`}
+                              title={`${subj}: ${score.toFixed(1)}/100 (${isComplete ? (passed ? 'Pass' : 'Fail') : 'Pending'})`}
+                              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${pillTone}`}
                             >
                               <span className={`h-1.5 w-1.5 rounded-full ${dotColor}`} />
                               {score.toFixed(1)}

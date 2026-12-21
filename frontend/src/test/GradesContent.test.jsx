@@ -175,4 +175,120 @@ describe('GradesContent (SuperAdmin & BranchAdmin All Registered Courses)', () =
     expect(screen.getAllByText('Not Graded')).toHaveLength(2);
     expect(screen.getAllByText('Pending')).toHaveLength(2);
   });
+
+  it('shows Pending (not Fail) when assessments are incomplete, hyphen for unfilled marks, and Fail only when all assessments are filled', async () => {
+    axios.get.mockImplementation((url) => {
+      if (url === '/classroom/grading-structure') {
+        return Promise.resolve({
+          data: {
+            components: [
+              { name: 'Quiz', weight: 10 },
+              { name: 'Final', weight: 90 },
+            ],
+            passMark: 50,
+          },
+        });
+      }
+      if (url === '/classroom/options?lean=true') {
+        return Promise.resolve({
+          data: {
+            classes: [
+              {
+                _id: 'cls-1',
+                name: 'Grade 3',
+                subject: 'General',
+                sections: [{ _id: 'sec-a', id: 'sec-a', name: 'A' }],
+              },
+            ],
+          },
+        });
+      }
+      if (url === '/classroom/grades/class-summary/cls-1') {
+        return Promise.resolve({
+          data: {
+            semester: { id: 'sem-1', name: 'Semester 1' },
+            subjects: ['Gadaa', 'Math'],
+            students: [
+              {
+                _id: 'stu-1',
+                studentId: 'STU/001',
+                sectionId: 'sec-a',
+                sectionName: 'A',
+                user: { id: 'u-1', name: 'Salmaan Student' },
+              },
+            ],
+            grades: [
+              {
+                _id: 'grade-gadaa',
+                student: 'stu-1',
+                class: 'cls-1',
+                subject: 'Gadaa',
+                marks: { Quiz: 0, Final: null },
+                submissionStatus: 'Draft',
+                isGraded: true,
+                total: 0,
+                percentage: 0,
+                semester: { id: 'sem-1', name: 'Semester 1' },
+              },
+              {
+                _id: 'grade-math',
+                student: 'stu-1',
+                class: 'cls-1',
+                subject: 'Math',
+                marks: { Quiz: 5, Final: 35 },
+                submissionStatus: 'Draft',
+                isGraded: true,
+                total: 40,
+                percentage: 40,
+                semester: { id: 'sem-1', name: 'Semester 1' },
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <GradesContent canEdit={true} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Salmaan Student')).toBeInTheDocument();
+    });
+
+    // In class overview: incomplete Gadaa score uses neutral styling; complete Math (40 < 50) uses Fail styling
+    const gadaaPill = screen.getByTitle('Gadaa: 0.0/100 (Pending)');
+    expect(gadaaPill).toHaveClass('bg-slate-100');
+    const mathPill = screen.getByTitle('Math: 40.0/100 (Fail)');
+    expect(mathPill).toHaveClass('bg-rose-50');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show Details' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Gadaa')).toBeInTheDocument();
+      expect(screen.getByText('Math')).toBeInTheDocument();
+    });
+
+    // Gadaa is incomplete -> Pending (not Fail); Math is complete and < 50 -> Fail
+    expect(screen.getByText('Pending')).toBeInTheDocument();
+    expect(screen.getByText('Fail')).toBeInTheDocument();
+
+    // Expand Gadaa details
+    const detailButtons = screen.getAllByRole('button', { name: 'Show Details' });
+    fireEvent.click(detailButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('0 / 10')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('0 / 90')).not.toBeInTheDocument();
+    expect(screen.getByText('—')).toBeInTheDocument();
+  });
 });

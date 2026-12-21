@@ -1,0 +1,166 @@
+import { render, screen, waitFor, act } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import ReportCards from '../pages/ReportCards';
+import axios from '../api/axios';
+import { useAuth } from '../hooks/useAuth';
+import { useBranch } from '../hooks/useBranch';
+import { useSettings } from '../hooks/useSettings';
+
+vi.mock('../api/axios', () => ({
+  default: {
+    get: vi.fn(),
+    post: vi.fn(),
+    patch: vi.fn(),
+  },
+}));
+
+vi.mock('../hooks/useAuth', () => ({
+  useAuth: vi.fn(),
+}));
+
+vi.mock('../hooks/useBranch', () => ({
+  useBranch: vi.fn(),
+}));
+
+vi.mock('../hooks/useSettings', () => ({
+  useSettings: vi.fn(),
+}));
+
+vi.mock('../components/AdminLayout', () => ({
+  default: ({ children }) => <div>{children}</div>,
+}));
+
+vi.mock('../components/SuperAdminLayout', () => ({
+  default: ({ children }) => <div>{children}</div>,
+}));
+
+vi.mock('../utils/printReportCard', () => ({
+  printReportCard: vi.fn(),
+}));
+
+vi.mock('react-toastify', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
+  },
+}));
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('ReportCards loading state', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAuth.mockReturnValue({ user: { id: 'admin-1', role: 'Admin' } });
+    useBranch.mockReturnValue({ activeSemester: { id: 'sem-1', name: 'Semester 1' }, selectedBranchId: null });
+    useSettings.mockReturnValue({ branding: {}, logoUrl: '', grading: {} });
+  });
+
+  it('shows Loading... instead of empty message until academic years, classes, and class cards finish fetching', async () => {
+    const yearsDeferred = deferred();
+    const classesDeferred = deferred();
+    const cardsDeferred = deferred();
+
+    axios.get.mockImplementation((url) => {
+      if (url === '/academic-years') return yearsDeferred.promise;
+      if (url === '/students') return Promise.resolve({ data: [] });
+      if (url === '/classroom/grading-structure') return Promise.resolve({ data: {} });
+      if (url === '/classroom/classes') return classesDeferred.promise;
+      if (url.startsWith('/report-cards/class/')) return cardsDeferred.promise;
+      return Promise.resolve({ data: [] });
+    });
+
+    render(
+      <MemoryRouter>
+        <ReportCards />
+      </MemoryRouter>
+    );
+
+    // 1. While academic years are loading
+    expect(screen.getAllByText('Loading…').length).toBeGreaterThan(0);
+    expect(screen.queryByText('No report cards compiled yet for this class.')).not.toBeInTheDocument();
+    expect(screen.queryByText('No classes available')).not.toBeInTheDocument();
+
+    // 2. Resolve academic years; classes are still loading
+    await act(async () => {
+      yearsDeferred.resolve({
+        data: [
+          {
+            id: 'yr-1',
+            year: '2026/2027',
+            isActive: true,
+            semesters: [
+              { id: 'sem-1', name: 'Semester 1', order: 1, isActive: true },
+              { id: 'sem-2', name: 'Semester 2', order: 2, isActive: false },
+            ],
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('2026/2027')).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('Loading…').length).toBeGreaterThan(0);
+    expect(screen.queryByText('No report cards compiled yet for this class.')).not.toBeInTheDocument();
+    expect(screen.queryByText('No classes available')).not.toBeInTheDocument();
+
+    // 3. Resolve classes; class report cards are still loading
+    await act(async () => {
+      classesDeferred.resolve({
+        data: [{ id: 'cls-1', name: 'Grade 9', sections: [] }],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Grade 9' })).toBeInTheDocument();
+    });
+    expect(screen.getByText('Loading…')).toBeInTheDocument();
+    expect(screen.queryByText('No report cards compiled yet for this class.')).not.toBeInTheDocument();
+
+    // 4. Resolve class cards as empty -> now shows empty state
+    await act(async () => {
+      cardsDeferred.resolve({ data: [] });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('No report cards compiled yet for this class.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
+  });
+
+  it('shows No classes available message after loading completes with zero classes', async () => {
+    axios.get.mockImplementation((url) => {
+      if (url === '/academic-years') {
+        return Promise.resolve({
+          data: [{ id: 'yr-1', year: '2026/2027', isActive: true, semesters: [] }],
+        });
+      }
+      if (url === '/classroom/classes') return Promise.resolve({ data: [] });
+      if (url === '/students') return Promise.resolve({ data: [] });
+      if (url === '/classroom/grading-structure') return Promise.resolve({ data: {} });
+      return Promise.resolve({ data: [] });
+    });
+
+    render(
+      <MemoryRouter>
+        <ReportCards />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('No classes available for this academic year.')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('option', { name: 'No classes available' })).toBeInTheDocument();
+  });
+});
