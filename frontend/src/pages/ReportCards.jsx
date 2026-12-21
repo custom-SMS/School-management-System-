@@ -501,7 +501,12 @@ export default function ReportCards() {
     try {
       toast.info('Loading dynamic landscape report card…');
       const res = await axios.get(`/report-cards/full/${selectedStudent}/${selectedYear}`);
-      printReportCard({ reportCardData: res.data });
+      printReportCard({
+        reportCardData: res.data,
+        branding,
+        logoUrl,
+        passMark: grading?.passMark ?? 50,
+      });
     } catch (err) {
       toast.error('Failed to fetch full report card.');
     }
@@ -524,6 +529,9 @@ export default function ReportCards() {
         win.document.body.innerHTML = ''; // Clear loading text
         printReportCard({
           reportCardData: res.data,
+          branding,
+          logoUrl,
+          passMark: grading?.passMark ?? 50,
           preOpenedWindow: win,
         });
       } else {

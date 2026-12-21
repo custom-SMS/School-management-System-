@@ -11,9 +11,24 @@ export function printReportCard({
   passMark = 50,
   preOpenedWindow = null,
 }) {
-  const schoolName = branding.institutionNameEn || branding.schoolName || 'School Management System';
-  const primaryColor = branding.brandColor || '#1e3a5f';
+  const safeBranding = branding || {};
+  const schoolName = safeBranding.institutionNameEn || safeBranding.schoolName || 'School Management System';
+  const primaryColor = safeBranding.brandColor || '#1e3a5f';
   const today = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' });
+  const resolvedLogoUrl = (() => {
+    if (!logoUrl || typeof logoUrl !== 'string') return null;
+    const trimmed = logoUrl.trim();
+    if (!trimmed) return null;
+    if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      try {
+        return new URL(trimmed, window.location.origin).href;
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  })();
 
   // Resolve Student Info
   const studentName = reportCardData?.student?.name || rc?.student?.user?.name || '—';
@@ -82,8 +97,8 @@ export function printReportCard({
   const overallSem2Display = sem2OverallAvg !== null ? `${sem2OverallAvg}%` : (sem2Status === 'Incomplete' ? 'Incomplete' : '—');
   const overallAnnualDisplay = annualOverallAvg !== null ? `${annualOverallAvg}%` : (annualStatus === 'Incomplete' ? 'Incomplete' : '—');
 
-  const logoHtml = logoUrl
-    ? `<img src="${logoUrl}" style="height:60px;width:60px;object-fit:contain;border-radius:50%;" />`
+  const logoHtml = resolvedLogoUrl
+    ? `<img src="${resolvedLogoUrl}" alt="${schoolName}" style="height:60px;width:60px;object-fit:contain;border-radius:50%;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><div style="display:none;height:55px;width:55px;border-radius:50%;background:${primaryColor};color:#fff;align-items:center;justify-content:center;font-weight:800;font-size:18px;">${schoolName.charAt(0)}</div>`
     : `<div style="height:55px;width:55px;border-radius:50%;background:${primaryColor};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;">${schoolName.charAt(0)}</div>`;
 
   const htmlContent = `<!DOCTYPE html>

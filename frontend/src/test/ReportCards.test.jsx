@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import ReportCards from '../pages/ReportCards';
@@ -6,6 +6,7 @@ import axios from '../api/axios';
 import { useAuth } from '../hooks/useAuth';
 import { useBranch } from '../hooks/useBranch';
 import { useSettings } from '../hooks/useSettings';
+import { printReportCard } from '../utils/printReportCard';
 
 vi.mock('../api/axios', () => ({
   default: {
@@ -162,5 +163,84 @@ describe('ReportCards loading state', () => {
       expect(screen.getByText('No classes available for this academic year.')).toBeInTheDocument();
     });
     expect(screen.getByRole('option', { name: 'No classes available' })).toBeInTheDocument();
+  });
+
+  it('passes branding, logoUrl, and passMark to printReportCard when printing a class report card', async () => {
+    const mockBranding = { institutionNameEn: 'Biyyaf Academy', brandColor: '#203e4f' };
+    const mockLogoUrl = 'https://cdn.example.com/biyyaf-logo.png';
+    useSettings.mockReturnValue({
+      branding: mockBranding,
+      logoUrl: mockLogoUrl,
+      grading: { passMark: 60 },
+    });
+
+    const mockPopup = {
+      document: {
+        write: vi.fn(),
+        open: vi.fn(),
+        close: vi.fn(),
+        body: { innerHTML: '' },
+      },
+      close: vi.fn(),
+    };
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(mockPopup);
+
+    axios.get.mockImplementation((url) => {
+      if (url === '/academic-years') {
+        return Promise.resolve({
+          data: [{ id: 'yr-1', year: '2026/2027', isActive: true, semesters: [{ id: 'sem-1', name: 'Semester 1', order: 1, isActive: true }] }],
+        });
+      }
+      if (url === '/classroom/classes') {
+        return Promise.resolve({ data: [{ id: 'cls-1', name: 'Grade 1', sections: [] }] });
+      }
+      if (url.startsWith('/report-cards/class/')) {
+        return Promise.resolve({
+          data: [
+            {
+              id: 'rc-1',
+              studentId: 'stu-1',
+              student: { studentId: 'STU/0518/19', user: { name: 'Aziizaa Jamaal' } },
+              averageScore: null,
+              attendancePercentage: 100,
+              attendancePresent: 1,
+              attendanceAbsent: 0,
+              attendanceLate: 0,
+              status: 'Incomplete',
+              workflowStatus: 'Draft',
+            },
+          ],
+        });
+      }
+      if (url === '/report-cards/full/stu-1/yr-1') {
+        return Promise.resolve({ data: { student: { name: 'Aziizaa Jamaal' }, subjects: [], summary: {} } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    render(
+      <MemoryRouter>
+        <ReportCards />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Aziizaa Jamaal')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+
+    await waitFor(() => {
+      expect(printReportCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          branding: mockBranding,
+          logoUrl: mockLogoUrl,
+          passMark: 60,
+          preOpenedWindow: mockPopup,
+        })
+      );
+    });
+
+    openSpy.mockRestore();
   });
 });
