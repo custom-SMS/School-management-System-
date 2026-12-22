@@ -57,6 +57,7 @@ export default function ReportCards() {
   const [students, setStudents] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState('');
   const [studentSearch, setStudentSearch] = useState('');
+  const [studentPage, setStudentPage] = useState(1);
   const [studentPickerOpen, setStudentPickerOpen] = useState(false);
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState('');
@@ -113,7 +114,12 @@ export default function ReportCards() {
 
   // Class-level report card list for pipeline view
   const [classCards, setClassCards] = useState([]);
+  const [classCardSearch, setClassCardSearch] = useState('');
+  const [classCardPage, setClassCardPage] = useState(1);
+  const [loadingYears, setLoadingYears] = useState(true);
+  const [loadingClasses, setLoadingClasses] = useState(false);
   const [loadingClassCards, setLoadingClassCards] = useState(false);
+  const [loadedCardsQueryKey, setLoadedCardsQueryKey] = useState('');
   const [rawClasses, setRawClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
   const [selectedSectionId, setSelectedSectionId] = useState('');
@@ -135,6 +141,38 @@ export default function ReportCards() {
 
   // Target ID to fetch class/section report cards
   const effectiveTargetId = selectedSectionId || selectedClassId;
+  const currentCardsQueryKey = effectiveTargetId && selectedYear
+    ? `${effectiveTargetId}:${selectedYear}:${selectedSemesterId || ''}`
+    : '';
+  const isLoadingClassOverview =
+    loadingYears ||
+    loadingClasses ||
+    loadingClassCards ||
+    (Boolean(currentCardsQueryKey) && loadedCardsQueryKey !== currentCardsQueryKey);
+
+  const CLASS_CARDS_PAGE_SIZE = 15;
+
+  const filteredClassCards = useMemo(() => {
+    if (!Array.isArray(classCards)) return [];
+    const q = classCardSearch.toLowerCase().trim();
+    if (!q) return classCards;
+    return classCards.filter((rc) =>
+      (rc.student?.user?.name || '').toLowerCase().includes(q) ||
+      (rc.student?.studentId || '').toLowerCase().includes(q)
+    );
+  }, [classCards, classCardSearch]);
+
+  const totalClassCardPages = Math.max(1, Math.ceil(filteredClassCards.length / CLASS_CARDS_PAGE_SIZE));
+  const safeClassCardPage = Math.min(classCardPage, totalClassCardPages);
+  const classCardStartIndex = (safeClassCardPage - 1) * CLASS_CARDS_PAGE_SIZE;
+  const paginatedClassCards = useMemo(
+    () => filteredClassCards.slice(classCardStartIndex, classCardStartIndex + CLASS_CARDS_PAGE_SIZE),
+    [filteredClassCards, classCardStartIndex]
+  );
+
+  useEffect(() => {
+    setClassCardPage(1);
+  }, [effectiveTargetId, selectedYear, selectedSemesterId]);
 
   // Process classes data into clean deduplicated class entries
   const processClassesData = (classesData) => {
@@ -152,6 +190,10 @@ export default function ReportCards() {
       setSelectedClassId((prev) =>
         prev && uniqueClasses.some((uc) => (uc._id || uc.id) === prev) ? prev : (uniqueClasses[0]._id || uniqueClasses[0].id)
       );
+    } else {
+      setSelectedClassId('');
+      setSelectedSectionId('');
+      setClassCards([]);
     }
   };
 
@@ -172,27 +214,74 @@ export default function ReportCards() {
   // Re-fetch classes whenever the selected year changes (also handles initial load)
   useEffect(() => {
     if (!selectedYear) return;
+    let cancelled = false;
+    setLoadingClasses(true);
     axios.get('/classroom/classes').then((r) => {
+      if (cancelled) return;
       const classesData = r.data || [];
       processClassesData(classesData);
-    }).catch(() => { });
+    }).catch(() => {
+      if (!cancelled) {
+        setRawClasses([]);
+        setSelectedClassId('');
+        setSelectedSectionId('');
+        setClassCards([]);
+        setLoadingClassCards(false);
+      }
+    }).finally(() => {
+      if (!cancelled) setLoadingClasses(false);
+    });
+    return () => { cancelled = true; };
   }, [selectedYear]);
+
+  const STUDENT_PAGE_SIZE = 15;
 
   const sortedStudents = useMemo(() => (
     [...students].sort((a, b) => getStudentDisplayName(a).localeCompare(getStudentDisplayName(b)))
   ), [students]);
 
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.toLowerCase().trim();
+    if (!q) return sortedStudents;
+    return sortedStudents.filter((s) =>
+      getStudentDisplayName(s).toLowerCase().includes(q) ||
+      (s.studentId || '').toLowerCase().includes(q) ||
+      (s.grade || '').toLowerCase().includes(q) ||
+      (s.stream || '').toLowerCase().includes(q)
+    );
+  }, [sortedStudents, studentSearch]);
+
+  const totalStudentPages = Math.max(1, Math.ceil(filteredStudents.length / STUDENT_PAGE_SIZE));
+  const safeStudentPage = Math.min(studentPage, totalStudentPages);
+  const studentStartIndex = (safeStudentPage - 1) * STUDENT_PAGE_SIZE;
+  const paginatedStudents = useMemo(
+    () => filteredStudents.slice(studentStartIndex, studentStartIndex + STUDENT_PAGE_SIZE),
+    [filteredStudents, studentStartIndex]
+  );
+
   useEffect(() => {
+    let cancelled = false;
+    setLoadingYears(true);
     axios.get('/academic-years').then((r) => {
-      setYears(r.data || []);
-      const active = (r.data || []).find((y) => y.isActive) || (r.data || [])[0];
-      if (active) setSelectedYear(active.id);
-    }).catch(console.error);
+      if (cancelled) return;
+      const yearList = r.data || [];
+      setYears(yearList);
+      const active = yearList.find((y) => y.isActive) || yearList[0];
+      if (active) {
+        setLoadingClasses(true);
+        setSelectedYear(active.id);
+      }
+    }).catch(console.error).finally(() => {
+      if (!cancelled) setLoadingYears(false);
+    });
 
     axios.get('/students').then((r) => {
+      if (cancelled) return;
       const payload = r.data;
       setStudents(Array.isArray(payload) ? payload : (payload?.students || []));
     }).catch(console.error);
+
+    return () => { cancelled = true; };
   }, []);
 
   // Load grading structure configured for the selected class/branch (falls back to school default)
@@ -210,10 +299,13 @@ export default function ReportCards() {
   // Load class-level cards when target class/section, year, or semester changes
   useEffect(() => {
     if (!effectiveTargetId || !selectedYear) return;
+    let cancelled = false;
+    const queryKey = currentCardsQueryKey;
     setLoadingClassCards(true);
     const params = selectedSemesterId ? `?semesterId=${selectedSemesterId}` : '';
     axios.get(`/report-cards/class/${effectiveTargetId}/${selectedYear}${params}`)
       .then((r) => {
+        if (cancelled) return;
         const data = r.data;
         if (Array.isArray(data)) {
           setClassCards(data);
@@ -223,9 +315,17 @@ export default function ReportCards() {
           setClassCards([]);
         }
       })
-      .catch(() => setClassCards([]))
-      .finally(() => setLoadingClassCards(false));
-  }, [effectiveTargetId, selectedYear, selectedSemesterId]);
+      .catch(() => {
+        if (!cancelled) setClassCards([]);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadedCardsQueryKey(queryKey);
+          setLoadingClassCards(false);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [effectiveTargetId, selectedYear, selectedSemesterId, currentCardsQueryKey]);
 
   // ── Compile ────────────────────────────────────────────────────────────────
   const handleCompile = async () => {
@@ -427,7 +527,12 @@ export default function ReportCards() {
     try {
       toast.info('Loading dynamic landscape report card…');
       const res = await axios.get(`/report-cards/full/${selectedStudent}/${selectedYear}`);
-      printReportCard({ reportCardData: res.data });
+      printReportCard({
+        reportCardData: res.data,
+        branding,
+        logoUrl,
+        passMark: grading?.passMark ?? 50,
+      });
     } catch (err) {
       toast.error('Failed to fetch full report card.');
     }
@@ -450,6 +555,9 @@ export default function ReportCards() {
         win.document.body.innerHTML = ''; // Clear loading text
         printReportCard({
           reportCardData: res.data,
+          branding,
+          logoUrl,
+          passMark: grading?.passMark ?? 50,
           preOpenedWindow: win,
         });
       } else {
@@ -561,13 +669,20 @@ export default function ReportCards() {
               <select
                 value={selectedYear}
                 onChange={(e) => setSelectedYear(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-800 outline-none transition focus:border-indigo-400 focus:bg-white cursor-pointer"
+                disabled={loadingYears}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-800 outline-none transition focus:border-indigo-400 focus:bg-white cursor-pointer disabled:opacity-60"
               >
-                {years.map((y) => (
-                  <option key={y.id} value={y.id}>
-                    {y.year} {y.isActive ? '(Active)' : ''}
-                  </option>
-                ))}
+                {loadingYears ? (
+                  <option value="">Loading…</option>
+                ) : years.length === 0 ? (
+                  <option value="">No years available</option>
+                ) : (
+                  years.map((y) => (
+                    <option key={y.id} value={y.id}>
+                      {y.year} {y.isActive ? '(Active)' : ''}
+                    </option>
+                  ))
+                )}
               </select>
             ) : (
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
@@ -575,7 +690,7 @@ export default function ReportCards() {
                   <path d="M7 2v2H5a2 2 0 0 0-2 2v14h18V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zm12 8H5V6h14v4z" />
                 </svg>
                 <span className="font-bold text-slate-800">
-                  {activeYear ? activeYear.year : 'No year'}
+                  {loadingYears ? 'Loading…' : activeYear ? activeYear.year : 'No year'}
                 </span>
                 {activeYear?.isActive && (
                   <span className="ml-auto rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Active</span>
@@ -590,7 +705,11 @@ export default function ReportCards() {
           {/* Semester — pill tab toggle */}
           <div className="min-w-[220px] flex-1">
             <span className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-400">Semester</span>
-            {yearSemesters.length === 0 ? (
+            {loadingYears ? (
+              <div className="rounded-xl border border-dashed border-slate-200 px-4 py-3 text-sm text-slate-400">
+                Loading…
+              </div>
+            ) : yearSemesters.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 px-4 py-3 text-sm text-slate-400">
                 No semesters available
               </div>
@@ -660,9 +779,12 @@ export default function ReportCards() {
                   setSelectedClassId(e.target.value);
                   setSelectedSectionId('');
                 }}
-                className="min-w-[150px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-800 outline-none transition focus:border-[#3b6b82] focus:bg-white focus:ring-2 focus:ring-[#3b6b82]/20 cursor-pointer"
+                disabled={loadingYears || loadingClasses || rawClasses.length === 0}
+                className="min-w-[150px] rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-800 outline-none transition focus:border-[#3b6b82] focus:bg-white focus:ring-2 focus:ring-[#3b6b82]/20 cursor-pointer disabled:opacity-60"
               >
-                {rawClasses.length === 0 ? (
+                {loadingYears || loadingClasses ? (
+                  <option value="">Loading…</option>
+                ) : rawClasses.length === 0 ? (
                   <option value="">No classes available</option>
                 ) : (
                   rawClasses.map((c) => (
@@ -694,94 +816,165 @@ export default function ReportCards() {
           </div>
         </div>
 
-        {loadingClassCards ? (
+        {isLoadingClassOverview ? (
           <div className="flex items-center justify-center py-10 text-slate-400">
             <div className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-slate-200 border-t-slate-600" />
             Loading…
           </div>
+        ) : rawClasses.length === 0 ? (
+          <p className="py-8 text-center text-sm text-slate-400">No classes available for this academic year.</p>
         ) : !Array.isArray(classCards) || classCards.length === 0 ? (
           <p className="py-8 text-center text-sm text-slate-400">No report cards compiled yet for this class.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-3 py-3">Student</th>
-                  <th className="px-3 py-3 text-center">Avg</th>
-                  <th className="px-3 py-3 text-center">Rank</th>
-                  <th className="px-3 py-3 text-center">Attendance</th>
-                  <th className="px-3 py-3 text-center">Conduct</th>
-                  <th className="px-3 py-3 text-center">Promotion</th>
-                  <th className="px-3 py-3 text-center">Status</th>
-                  <th className="px-3 py-3 text-center">Workflow</th>
-                  <th className="px-3 py-3 text-center">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-50">
-                {Array.isArray(classCards) && classCards.map((rc) => (
-                  <tr key={rc.id} className="hover:bg-slate-50 transition">
-                    <td className="px-3 py-3 font-semibold text-slate-900">
-                      {rc.student?.user?.name || '—'}
-                      <div className="text-xs font-normal text-slate-400">{rc.student?.studentId}</div>
-                    </td>
-                    <td className="px-3 py-3 text-center font-bold">{rc.averageScore != null ? `${rc.averageScore}%` : 'Incomplete'}</td>
-                    <td className="px-3 py-3 text-center">{rc.rank ? `${rc.rank}/${classCards.length}` : '—'}</td>
-                    <td className="px-3 py-3 text-center">
-                      <div>{rc.attendancePercentage}%</div>
-                      <div className="text-[10px] text-slate-400">
-                        P:{rc.attendancePresent} A:{rc.attendanceAbsent} L:{rc.attendanceLate}
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 text-center text-xs">{rc.conductGrade || '—'}</td>
-                    <td className="px-3 py-3 text-center">
-                      <span className={`text-xs font-semibold ${rc.promotionStatus === 'Promoted' ? 'text-emerald-700'
-                        : rc.promotionStatus === 'Not Promoted' ? 'text-rose-600'
-                          : rc.promotionStatus === 'Conditional Promotion' ? 'text-amber-600'
-                            : 'text-slate-400'
-                        }`}>
-                        {rc.promotionStatus || 'Pending'}
+          <div>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full sm:max-w-xs">
+                <svg className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M10 4a6 6 0 1 0 3.5 10.9l4.3 4.3 1.4-1.4-4.3-4.3A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z" />
+                </svg>
+                <input
+                  type="text"
+                  aria-label="Search class report cards"
+                  placeholder="Search student by name or ID…"
+                  value={classCardSearch}
+                  onChange={(e) => { setClassCardSearch(e.target.value); setClassCardPage(1); }}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-8 text-sm text-slate-800 outline-none transition focus:border-[#3b6b82] focus:bg-white focus:ring-2 focus:ring-[#3b6b82]/20"
+                />
+                {classCardSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => { setClassCardSearch(''); setClassCardPage(1); }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" /></svg>
+                  </button>
+                )}
+              </div>
+              <span className="text-xs font-medium text-slate-400">
+                {filteredClassCards.length} of {classCards.length} student{classCards.length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            {filteredClassCards.length === 0 ? (
+              <div className="py-8 text-center text-sm text-slate-400">
+                No students match &ldquo;{classCardSearch}&rdquo;.
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
+                        <th className="px-3 py-3">Student</th>
+                        <th className="px-3 py-3 text-center">Avg</th>
+                        <th className="px-3 py-3 text-center">Rank</th>
+                        <th className="px-3 py-3 text-center">Attendance</th>
+                        <th className="px-3 py-3 text-center">Conduct</th>
+                        <th className="px-3 py-3 text-center">Promotion</th>
+                        <th className="px-3 py-3 text-center">Status</th>
+                        <th className="px-3 py-3 text-center">Workflow</th>
+                        <th className="px-3 py-3 text-center">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-50">
+                      {paginatedClassCards.map((rc) => (
+                        <tr key={rc.id} className="hover:bg-slate-50 transition">
+                          <td className="px-3 py-3 font-semibold text-slate-900">
+                            {rc.student?.user?.name || '—'}
+                            <div className="text-xs font-normal text-slate-400">{rc.student?.studentId}</div>
+                          </td>
+                          <td className="px-3 py-3 text-center font-bold">{rc.averageScore != null ? `${rc.averageScore}%` : 'Incomplete'}</td>
+                          <td className="px-3 py-3 text-center">{rc.rank ? `${rc.rank}/${classCards.length}` : '—'}</td>
+                          <td className="px-3 py-3 text-center">
+                            <div>{rc.attendancePercentage}%</div>
+                            <div className="text-[10px] text-slate-400">
+                              P:{rc.attendancePresent} A:{rc.attendanceAbsent} L:{rc.attendanceLate}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-center text-xs">{rc.conductGrade || '—'}</td>
+                          <td className="px-3 py-3 text-center">
+                            <span className={`text-xs font-semibold ${rc.promotionStatus === 'Promoted' ? 'text-emerald-700'
+                              : rc.promotionStatus === 'Not Promoted' ? 'text-rose-600'
+                                : rc.promotionStatus === 'Conditional Promotion' ? 'text-amber-600'
+                                  : 'text-slate-400'
+                              }`}>
+                              {rc.promotionStatus || 'Pending'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-center">
+                            <span className={`text-xs font-bold ${rc.status === 'Pass'
+                              ? 'text-emerald-700'
+                              : rc.status === 'Incomplete'
+                                ? 'text-amber-600'
+                                : 'text-rose-600'
+                              }`}>
+                              {rc.status}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-center">
+                            <WorkflowBadge status={rc.workflowStatus} />
+                          </td>
+                          <td className="px-3 py-3 text-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {isSuperAdmin && ['BranchAdminReview', 'AdminReview'].includes(rc.workflowStatus) && (
+                                <button
+                                  type="button"
+                                  title="Recall back to Homeroom Review"
+                                  disabled={busy === `recall:${rc.id}`}
+                                  onClick={() => handleRecallFromAdmin([rc], rc.student?.user?.name || 'student')}
+                                  className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 transition disabled:opacity-50"
+                                >
+                                  {busy === `recall:${rc.id}` ? '…' : 'Recall'}
+                                </button>
+                              )}
+                              <button
+                                title="Download PDF"
+                                onClick={() => handlePrintSingleClassCard(rc)}
+                                className="rounded-lg bg-[#eaf2f6] px-2.5 py-1.5 text-xs font-bold text-[#203e4f] hover:bg-[#d8e5ec] transition"
+                              >
+                                PDF
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {filteredClassCards.length > CLASS_CARDS_PAGE_SIZE && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
+                    <span>
+                      Showing <strong className="text-slate-700">{classCardStartIndex + 1}</strong>–
+                      <strong className="text-slate-700">{Math.min(classCardStartIndex + CLASS_CARDS_PAGE_SIZE, filteredClassCards.length)}</strong> of{' '}
+                      <strong className="text-slate-700">{filteredClassCards.length}</strong> students
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setClassCardPage((p) => Math.max(1, p - 1))}
+                        disabled={safeClassCardPage <= 1}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        Previous
+                      </button>
+                      <span className="px-2 font-semibold text-slate-700">
+                        Page {safeClassCardPage} of {totalClassCardPages}
                       </span>
-                    </td>
-                    <td className="px-3 py-3 text-center">
-                      <span className={`text-xs font-bold ${
-                        rc.status === 'Pass'
-                          ? 'text-emerald-700'
-                          : rc.status === 'Incomplete'
-                            ? 'text-amber-600'
-                            : 'text-rose-600'
-                      }`}>
-                        {rc.status}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3 text-center">
-                      <WorkflowBadge status={rc.workflowStatus} />
-                    </td>
-                    <td className="px-3 py-3 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
-                        {isSuperAdmin && ['BranchAdminReview', 'AdminReview'].includes(rc.workflowStatus) && (
-                          <button
-                            type="button"
-                            title="Recall back to Homeroom Review"
-                            disabled={busy === `recall:${rc.id}`}
-                            onClick={() => handleRecallFromAdmin([rc], rc.student?.user?.name || 'student')}
-                            className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 transition disabled:opacity-50"
-                          >
-                            {busy === `recall:${rc.id}` ? '…' : 'Recall'}
-                          </button>
-                        )}
-                        <button
-                          title="Download PDF"
-                          onClick={() => handlePrintSingleClassCard(rc)}
-                          className="rounded-lg bg-[#eaf2f6] px-2.5 py-1.5 text-xs font-bold text-[#203e4f] hover:bg-[#d8e5ec] transition"
-                        >
-                          PDF
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      <button
+                        type="button"
+                        onClick={() => setClassCardPage((p) => Math.min(totalClassCardPages, p + 1))}
+                        disabled={safeClassCardPage >= totalClassCardPages}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>
@@ -797,7 +990,7 @@ export default function ReportCards() {
             {selectedStudent && (
               <button
                 type="button"
-                onClick={() => { setSelectedStudent(''); setStudentSearch(''); setStudentPickerOpen(false); }}
+                onClick={() => { setSelectedStudent(''); setStudentSearch(''); setStudentPage(1); setStudentPickerOpen(false); }}
                 className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-500 transition hover:border-slate-400 hover:text-slate-800"
               >
                 <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" /></svg>
@@ -827,7 +1020,7 @@ export default function ReportCards() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setStudentPickerOpen(true)}
+                    onClick={() => { setStudentPage(1); setStudentPickerOpen(true); }}
                     className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:border-slate-400"
                   >
                     Change
@@ -837,7 +1030,7 @@ export default function ReportCards() {
             })() : (
               <button
                 type="button"
-                onClick={() => setStudentPickerOpen(true)}
+                onClick={() => { setStudentPage(1); setStudentPickerOpen(true); }}
                 className="flex w-full items-center gap-3 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-left transition hover:border-slate-400 hover:bg-white"
               >
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-slate-200 text-slate-400">
@@ -862,11 +1055,11 @@ export default function ReportCards() {
                       type="text"
                       placeholder="Search by name, ID, or grade…"
                       value={studentSearch}
-                      onChange={(e) => setStudentSearch(e.target.value)}
+                      onChange={(e) => { setStudentSearch(e.target.value); setStudentPage(1); }}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-4 text-sm text-slate-800 outline-none transition focus:border-slate-400 focus:bg-white"
                     />
                     {studentSearch && (
-                      <button type="button" onClick={() => setStudentSearch('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
+                      <button type="button" onClick={() => { setStudentSearch(''); setStudentPage(1); }} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
                         <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" /></svg>
                       </button>
                     )}
@@ -874,23 +1067,13 @@ export default function ReportCards() {
                 </div>
                 {/* Results */}
                 <div className="max-h-64 overflow-y-auto">
-                  {(() => {
-                    const q = studentSearch.toLowerCase().trim();
-                    const filtered = q
-                      ? sortedStudents.filter(s =>
-                        getStudentDisplayName(s).toLowerCase().includes(q) ||
-                        (s.studentId || '').toLowerCase().includes(q) ||
-                        (s.grade || '').toLowerCase().includes(q) ||
-                        (s.stream || '').toLowerCase().includes(q)
-                      )
-                      : sortedStudents;
-                    if (filtered.length === 0) return (
-                      <div className="flex flex-col items-center py-10 text-slate-400">
-                        <svg className="mb-2 h-8 w-8" viewBox="0 0 24 24" fill="currentColor"><path d="M11 5a6 6 0 1 0 0 12A6 6 0 0 0 11 5zm7.07 12.66 3.54 3.53-1.41 1.41-3.54-3.53A8 8 0 1 1 18.07 17.66z" /></svg>
-                        <span className="text-sm font-semibold">No students match "{studentSearch}"</span>
-                      </div>
-                    );
-                    return filtered.map((s) => {
+                  {filteredStudents.length === 0 ? (
+                    <div className="flex flex-col items-center py-10 text-slate-400">
+                      <svg className="mb-2 h-8 w-8" viewBox="0 0 24 24" fill="currentColor"><path d="M11 5a6 6 0 1 0 0 12A6 6 0 0 0 11 5zm7.07 12.66 3.54 3.53-1.41 1.41-3.54-3.53A8 8 0 1 1 18.07 17.66z" /></svg>
+                      <span className="text-sm font-semibold">No students match "{studentSearch}"</span>
+                    </div>
+                  ) : (
+                    paginatedStudents.map((s) => {
                       const sid = getStudentOptionId(s);
                       const name = getStudentDisplayName(s);
                       const initials = name.split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase();
@@ -899,7 +1082,7 @@ export default function ReportCards() {
                         <button
                           key={sid}
                           type="button"
-                          onClick={() => { handleStudentChange(sid); setStudentPickerOpen(false); setStudentSearch(''); }}
+                          onClick={() => { handleStudentChange(sid); setStudentPickerOpen(false); setStudentSearch(''); setStudentPage(1); }}
                           className={`flex w-full items-center gap-3 px-4 py-3 text-left transition ${isSelected ? 'bg-slate-900 text-white' : 'hover:bg-slate-50'
                             }`}
                         >
@@ -922,19 +1105,48 @@ export default function ReportCards() {
                           )}
                         </button>
                       );
-                    });
-                  })()}
+                    })
+                  )}
                 </div>
                 {/* Footer */}
-                <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-4 py-2.5">
-                  <span className="text-xs text-slate-400">{sortedStudents.length} students total</span>
-                  <button
-                    type="button"
-                    onClick={() => { setStudentPickerOpen(false); setStudentSearch(''); }}
-                    className="text-xs font-semibold text-slate-500 transition hover:text-slate-900"
-                  >
-                    Close
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-4 py-2.5">
+                  <span className="text-xs text-slate-400">
+                    {filteredStudents.length === 0
+                      ? '0 students'
+                      : `Showing ${studentStartIndex + 1}–${Math.min(studentStartIndex + STUDENT_PAGE_SIZE, filteredStudents.length)} of ${filteredStudents.length} students`}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {filteredStudents.length > STUDENT_PAGE_SIZE && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setStudentPage((p) => Math.max(1, p - 1))}
+                          disabled={safeStudentPage <= 1}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 disabled:opacity-40"
+                        >
+                          Previous
+                        </button>
+                        <span className="text-xs font-semibold text-slate-600">
+                          Page {safeStudentPage} of {totalStudentPages}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setStudentPage((p) => Math.min(totalStudentPages, p + 1))}
+                          disabled={safeStudentPage >= totalStudentPages}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 disabled:opacity-40"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => { setStudentPickerOpen(false); setStudentSearch(''); setStudentPage(1); }}
+                      className="text-xs font-semibold text-slate-500 transition hover:text-slate-900"
+                    >
+                      Close
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

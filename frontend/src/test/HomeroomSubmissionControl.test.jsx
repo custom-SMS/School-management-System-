@@ -6,6 +6,7 @@ import HomeroomReportCards from '../pages/teacher/HomeroomReportCards';
 import axios from '../api/axios';
 import { useAuth } from '../hooks/useAuth';
 import { useBranch } from '../hooks/useBranch';
+import { useSettings } from '../hooks/useSettings';
 import { showDangerConfirmDialog } from '../utils/sweetAlert';
 import {
   useActiveYearQuery,
@@ -31,6 +32,10 @@ vi.mock('../hooks/useAuth', () => ({
 
 vi.mock('../hooks/useBranch', () => ({
   useBranch: vi.fn(),
+}));
+
+vi.mock('../hooks/useSettings', () => ({
+  useSettings: vi.fn(),
 }));
 
 vi.mock('../utils/sweetAlert', () => ({
@@ -69,6 +74,11 @@ describe('Homeroom Report Card Submission Window Enforcement', () => {
     useBranch.mockReturnValue({
       activeSemester: { id: 'sem-1', name: 'Semester 1' },
       selectedBranchId: 'branch-1',
+    });
+    useSettings.mockReturnValue({
+      branding: { institutionNameEn: 'Biyyaf Academy' },
+      logoUrl: 'https://example.com/logo.png',
+      grading: { passMark: 50 },
     });
     useActiveYearQuery.mockReturnValue({ data: { id: 'year-1', year: '2026/2027' } });
     useGradingStructureQuery.mockReturnValue({ data: [{ name: 'Final', weight: 100 }] });

@@ -21,6 +21,23 @@ const compareLabels = (left, right) => {
 
 const round = (value) => Number(Number(value || 0).toFixed(2));
 
+const toMonthKey = (value) => {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+
+const getMonthRange = (monthKey) => {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(monthKey || ''));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  return {
+    start: new Date(Date.UTC(year, month - 1, 1)),
+    end: new Date(Date.UTC(year, month, 1)),
+  };
+};
+
 // @desc    Academic report — grade performance & top performers per grade
 // @route   GET /api/reports/academic
 // @access  Private (Admin/SuperAdmin)
@@ -243,26 +260,64 @@ const getAttendanceClassDetails = async (req, res) => {
       ];
     }
 
-    const [attendances, classSections, enrollments] = await Promise.all([
-      prisma.attendance.findMany({
+    const requestedMonth = typeof req.query?.month === 'string' ? req.query.month.trim() : '';
+    let availableMonths = [];
+    let selectedMonth = null;
+    let attendanceWhere = where;
+
+    if (requestedMonth) {
+      const dateRows = await prisma.attendance.findMany({
         where,
         orderBy: { date: 'desc' },
-        include: {
-          recordedBy: { select: { id: true, name: true, role: true } },
-          records: {
+        select: { date: true },
+      });
+      const seenMonths = new Set();
+      dateRows.forEach((row) => {
+        const mk = toMonthKey(row.date);
+        if (mk && !seenMonths.has(mk)) {
+          seenMonths.add(mk);
+          availableMonths.push(mk);
+        }
+      });
+
+      if (availableMonths.length > 0) {
+        if (requestedMonth === 'latest' || !getMonthRange(requestedMonth)) {
+          selectedMonth = availableMonths[0];
+        } else {
+          selectedMonth = requestedMonth;
+        }
+        const range = getMonthRange(selectedMonth);
+        if (range) {
+          attendanceWhere = {
+            ...where,
+            date: { gte: range.start, lt: range.end },
+          };
+        }
+      }
+    }
+
+    const [attendances, classSections, enrollments] = await Promise.all([
+      requestedMonth && !selectedMonth
+        ? Promise.resolve([])
+        : prisma.attendance.findMany({
+            where: attendanceWhere,
+            orderBy: { date: 'desc' },
             include: {
-              student: {
-                select: {
-                  id: true,
-                  studentId: true,
-                  grade: true,
-                  user: { select: { name: true } },
+              recordedBy: { select: { id: true, name: true, role: true } },
+              records: {
+                include: {
+                  student: {
+                    select: {
+                      id: true,
+                      studentId: true,
+                      grade: true,
+                      user: { select: { name: true } },
+                    },
+                  },
                 },
               },
             },
-          },
-        },
-      }),
+          }),
       prisma.section.findMany({
         where: { classId },
         select: { id: true, name: true },
@@ -397,6 +452,17 @@ const getAttendanceClassDetails = async (req, res) => {
           .sort((a, b) => compareLabels(a.name, b.name))
       : [];
 
+    if (!requestedMonth) {
+      const seenMonths = new Set();
+      attendances.forEach((att) => {
+        const mk = toMonthKey(att.date);
+        if (mk && !seenMonths.has(mk)) {
+          seenMonths.add(mk);
+          availableMonths.push(mk);
+        }
+      });
+    }
+
     res.status(200).json({
       class: {
         id: klass.id,
@@ -406,6 +472,8 @@ const getAttendanceClassDetails = async (req, res) => {
         stream: klass.stream || '',
         branchName: klass.branch?.name || null,
       },
+      selectedMonth,
+      availableMonths,
       hasSections,
       sections,
       summary: {

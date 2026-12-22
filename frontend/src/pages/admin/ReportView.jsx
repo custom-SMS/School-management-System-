@@ -150,6 +150,16 @@ const formatDate = (value) => {
   return d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 };
 
+const formatMonthLabel = (monthKey) => {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(monthKey || ""));
+  if (!match) return monthKey || "\u2014";
+  const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
+  return d.toLocaleDateString("en-US", { year: "numeric", month: "long", timeZone: "UTC" });
+};
+
+const SESSIONS_PER_PAGE = 5;
+const RECORDS_PER_PAGE = 50;
+
 export default function ReportView() {
   const { type } = useParams();
   const navigate = useNavigate();
@@ -167,6 +177,10 @@ export default function ReportView() {
   const [statusFilter, setStatusFilter] = useState("All");
   const [sectionFilter, setSectionFilter] = useState("All");
   const [studentSearch, setStudentSearch] = useState("");
+  const [selectedMonth, setSelectedMonth] = useState("latest");
+  const [sessionPage, setSessionPage] = useState(1);
+  const [expandedSessionId, setExpandedSessionId] = useState(undefined);
+  const [recordPages, setRecordPages] = useState({});
 
   const loadData = () => {
     if (!config) { setLoading(false); return; }
@@ -185,20 +199,42 @@ export default function ReportView() {
     loadData();
   }, [type]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const fetchClassDetails = (row, month = "latest") => {
+    if (!row?.classId) return;
+    setDetailsError("");
+    setSessionPage(1);
+    setExpandedSessionId(undefined);
+    setRecordPages({});
+    setLoadingDetails(true);
+    axios
+      .get(`/reports/attendance/${row.classId}`, { params: { month } })
+      .then((res) => {
+        setClassDetails(res.data);
+        if (res.data?.selectedMonth) {
+          setSelectedMonth(res.data.selectedMonth);
+        } else if (month !== "latest") {
+          setSelectedMonth(month);
+        }
+      })
+      .catch((err) => setDetailsError(err.response?.data?.message || "Failed to load class attendance details."))
+      .finally(() => setLoadingDetails(false));
+  };
+
   const loadClassDetails = (row) => {
     if (!row?.classId) return;
     setSelectedClassRow(row);
     setClassDetails(null);
-    setDetailsError("");
     setStatusFilter("All");
     setSectionFilter("All");
     setStudentSearch("");
-    setLoadingDetails(true);
-    axios
-      .get(`/reports/attendance/${row.classId}`)
-      .then((res) => setClassDetails(res.data))
-      .catch((err) => setDetailsError(err.response?.data?.message || "Failed to load class attendance details."))
-      .finally(() => setLoadingDetails(false));
+    setSelectedMonth("latest");
+    fetchClassDetails(row, "latest");
+  };
+
+  const handleMonthChange = (nextMonth) => {
+    if (!selectedClassRow || !nextMonth || nextMonth === selectedMonth) return;
+    setSelectedMonth(nextMonth);
+    fetchClassDetails(selectedClassRow, nextMonth);
   };
 
   const closeClassDetails = () => {
@@ -604,6 +640,54 @@ export default function ReportView() {
                     <SummaryCard label="Rate" value={pct(classDetails.summary?.attendanceRate)} />
                   </div>
 
+                  {/* Month Pagination */}
+                  {Array.isArray(classDetails.availableMonths) && classDetails.availableMonths.length > 0 && (() => {
+                    const months = classDetails.availableMonths;
+                    const activeMonth = classDetails.selectedMonth || selectedMonth;
+                    const currentMonthIdx = months.indexOf(activeMonth);
+                    const hasOlderMonth = currentMonthIdx >= 0 && currentMonthIdx < months.length - 1;
+                    const hasNewerMonth = currentMonthIdx > 0;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                            Month:
+                          </span>
+                          <select
+                            aria-label="Select attendance month"
+                            value={activeMonth}
+                            onChange={(e) => handleMonthChange(e.target.value)}
+                            className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-bold text-gray-800 outline-none focus:border-indigo-500"
+                          >
+                            {months.map((m) => (
+                              <option key={m} value={m}>
+                                {formatMonthLabel(m)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => hasOlderMonth && handleMonthChange(months[currentMonthIdx + 1])}
+                            disabled={!hasOlderMonth}
+                            className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-100 transition disabled:opacity-40"
+                          >
+                            Previous Month
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => hasNewerMonth && handleMonthChange(months[currentMonthIdx - 1])}
+                            disabled={!hasNewerMonth}
+                            className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-100 transition disabled:opacity-40"
+                          >
+                            Next Month
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Section Breakdown (when sections exist) */}
                   {classDetails.hasSections && (classDetails.sections || []).length > 0 && (
                     <div className="space-y-2">
@@ -613,7 +697,7 @@ export default function ReportView() {
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => setSectionFilter("All")}
+                          onClick={() => { setSectionFilter("All"); setSessionPage(1); setRecordPages({}); }}
                           className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition ${
                             sectionFilter === "All"
                               ? "bg-indigo-600 text-white border-indigo-600"
@@ -626,7 +710,7 @@ export default function ReportView() {
                           <button
                             key={sec.id}
                             type="button"
-                            onClick={() => setSectionFilter(sec.name)}
+                            onClick={() => { setSectionFilter(sec.name); setSessionPage(1); setRecordPages({}); }}
                             className={`rounded-xl px-3 py-1.5 text-xs font-bold border transition ${
                               sectionFilter === sec.name
                                 ? "bg-indigo-600 text-white border-indigo-600"
@@ -650,7 +734,7 @@ export default function ReportView() {
                         <button
                           key={status}
                           type="button"
-                          onClick={() => setStatusFilter(status)}
+                          onClick={() => { setStatusFilter(status); setSessionPage(1); setRecordPages({}); }}
                           className={`rounded-full px-3 py-1 text-xs font-bold border transition ${
                             statusFilter === status
                               ? "bg-gray-900 text-white border-gray-900"
@@ -664,7 +748,7 @@ export default function ReportView() {
                     <input
                       type="text"
                       value={studentSearch}
-                      onChange={(e) => setStudentSearch(e.target.value)}
+                      onChange={(e) => { setStudentSearch(e.target.value); setSessionPage(1); setRecordPages({}); }}
                       placeholder="Search student name or ID…"
                       className="w-full sm:w-64 rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2 text-xs text-gray-900 outline-none focus:border-gray-400 focus:bg-white"
                     />
@@ -675,97 +759,196 @@ export default function ReportView() {
                     <div className="rounded-xl border border-dashed border-gray-300 py-12 text-center text-sm text-gray-500">
                       No attendance sessions recorded for this class.
                     </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {classDetails.sessions.map((session) => {
-                        const query = studentSearch.trim().toLowerCase();
-                        const filteredRecords = (session.records || []).filter((rec) => {
-                          const matchesStatus = statusFilter === "All" || rec.status === statusFilter;
-                          const matchesSection =
-                            !classDetails.hasSections ||
-                            sectionFilter === "All" ||
-                            (rec.sectionName || "Unassigned") === sectionFilter;
-                          const matchesQuery =
-                            !query ||
-                            rec.studentName.toLowerCase().includes(query) ||
-                            String(rec.studentCode || "").toLowerCase().includes(query);
-                          return matchesStatus && matchesSection && matchesQuery;
-                        });
+                  ) : (() => {
+                    const allSessions = classDetails.sessions || [];
+                    const totalSessionPages = Math.max(1, Math.ceil(allSessions.length / SESSIONS_PER_PAGE));
+                    const safeSessionPage = Math.min(sessionPage, totalSessionPages);
+                    const sessionStart = (safeSessionPage - 1) * SESSIONS_PER_PAGE;
+                    const visibleSessions = allSessions.slice(sessionStart, sessionStart + SESSIONS_PER_PAGE);
+                    const activeExpandedSessionId =
+                      expandedSessionId === null
+                        ? null
+                        : expandedSessionId && visibleSessions.some((s) => s.id === expandedSessionId)
+                        ? expandedSessionId
+                        : visibleSessions[0]?.id || null;
 
-                        return (
-                          <div key={session.id} className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-gray-50 px-4 py-3">
-                              <div>
-                                <p className="text-sm font-bold text-gray-900">{formatDate(session.date)}</p>
-                                <p className="text-xs text-gray-500">
-                                  Recorded by {session.recordedByName}
-                                </p>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-700 border border-emerald-200">
-                                  {session.present} Present
-                                </span>
-                                <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-rose-700 border border-rose-200">
-                                  {session.absent} Absent
-                                </span>
-                                <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-amber-700 border border-amber-200">
-                                  {session.late} Late
-                                </span>
-                                <span className="text-gray-700 ml-1">{pct(session.attendanceRate)}</span>
-                              </div>
+                    return (
+                      <div className="space-y-3">
+                        {visibleSessions.map((session) => {
+                          const isExpanded = session.id === activeExpandedSessionId;
+                          const query = studentSearch.trim().toLowerCase();
+                          const filteredRecords = (session.records || []).filter((rec) => {
+                            const matchesStatus = statusFilter === "All" || rec.status === statusFilter;
+                            const matchesSection =
+                              !classDetails.hasSections ||
+                              sectionFilter === "All" ||
+                              (rec.sectionName || "Unassigned") === sectionFilter;
+                            const matchesQuery =
+                              !query ||
+                              rec.studentName.toLowerCase().includes(query) ||
+                              String(rec.studentCode || "").toLowerCase().includes(query);
+                            return matchesStatus && matchesSection && matchesQuery;
+                          });
+
+                          const totalRecordPages = Math.max(1, Math.ceil(filteredRecords.length / RECORDS_PER_PAGE));
+                          const currentRecordPage = Math.min(recordPages[session.id] || 1, totalRecordPages);
+                          const recordStart = (currentRecordPage - 1) * RECORDS_PER_PAGE;
+                          const paginatedRecords = filteredRecords.slice(recordStart, recordStart + RECORDS_PER_PAGE);
+
+                          return (
+                            <div key={session.id} className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                onClick={() => setExpandedSessionId(isExpanded ? null : session.id)}
+                                className={`flex w-full flex-wrap items-center justify-between gap-2 bg-gray-50 px-4 py-3 text-left transition hover:bg-gray-100/80 ${
+                                  isExpanded ? "border-b border-gray-100" : ""
+                                }`}
+                              >
+                                <div>
+                                  <p className="text-sm font-bold text-gray-900">{formatDate(session.date)}</p>
+                                  <p className="text-xs text-gray-500">
+                                    Recorded by {session.recordedByName}
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-700 border border-emerald-200">
+                                    {session.present} Present
+                                  </span>
+                                  <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-rose-700 border border-rose-200">
+                                    {session.absent} Absent
+                                  </span>
+                                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-amber-700 border border-amber-200">
+                                    {session.late} Late
+                                  </span>
+                                  <span className="text-gray-700 ml-1">{pct(session.attendanceRate)}</span>
+                                  <svg
+                                    className={`h-4 w-4 text-gray-400 transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                                    fill="none"
+                                    viewBox="0 0 24 24"
+                                    stroke="currentColor"
+                                  >
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                                  </svg>
+                                </div>
+                              </button>
+
+                              {isExpanded && (filteredRecords.length === 0 ? (
+                                <div className="px-4 py-6 text-center text-xs text-gray-400">
+                                  No matching student records in this session.
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-xs">
+                                      <thead className="border-b border-gray-100 bg-white text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                                        <tr>
+                                          <th className="px-4 py-2.5">Student ID</th>
+                                          <th className="px-4 py-2.5">Student Name</th>
+                                          <th className="px-4 py-2.5">Grade</th>
+                                          {classDetails.hasSections && (
+                                            <th className="px-4 py-2.5">Section</th>
+                                          )}
+                                          <th className="px-4 py-2.5 text-right">Status</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-gray-100">
+                                        {paginatedRecords.map((rec) => (
+                                          <tr key={rec.id} className="hover:bg-gray-50/70">
+                                            <td className="px-4 py-2.5 font-mono text-gray-500">{rec.studentCode}</td>
+                                            <td className="px-4 py-2.5 font-semibold text-gray-900">{rec.studentName}</td>
+                                            <td className="px-4 py-2.5 text-gray-600">{rec.grade}</td>
+                                            {classDetails.hasSections && (
+                                              <td className="px-4 py-2.5">
+                                                <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                                  {rec.sectionName || "Unassigned"}
+                                                </span>
+                                              </td>
+                                            )}
+                                            <td className="px-4 py-2.5 text-right">
+                                              <span
+                                                className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                                  STATUS_BADGE[rec.status] || "bg-gray-100 text-gray-700 border-gray-200"
+                                                }`}
+                                              >
+                                                {rec.status}
+                                              </span>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+
+                                  {filteredRecords.length > RECORDS_PER_PAGE && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 bg-gray-50 px-4 py-2.5 text-xs text-gray-500">
+                                      <span>
+                                        Showing <strong className="text-gray-700">{recordStart + 1}</strong>–
+                                        <strong className="text-gray-700">{Math.min(recordStart + RECORDS_PER_PAGE, filteredRecords.length)}</strong> of{" "}
+                                        <strong className="text-gray-700">{filteredRecords.length}</strong> records
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setRecordPages((prev) => ({ ...prev, [session.id]: Math.max(1, currentRecordPage - 1) }))}
+                                          disabled={currentRecordPage <= 1}
+                                          className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+                                        >
+                                          Previous
+                                        </button>
+                                        <span className="px-1.5 font-semibold text-gray-700">
+                                          Page {currentRecordPage} of {totalRecordPages}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setRecordPages((prev) => ({ ...prev, [session.id]: Math.min(totalRecordPages, currentRecordPage + 1) }))}
+                                          disabled={currentRecordPage >= totalRecordPages}
+                                          className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+                                        >
+                                          Next
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </>
+                              ))}
                             </div>
+                          );
+                        })}
 
-                            {filteredRecords.length === 0 ? (
-                              <div className="px-4 py-6 text-center text-xs text-gray-400">
-                                No matching student records in this session.
-                              </div>
-                            ) : (
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                  <thead className="border-b border-gray-100 bg-white text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                                    <tr>
-                                      <th className="px-4 py-2.5">Student ID</th>
-                                      <th className="px-4 py-2.5">Student Name</th>
-                                      <th className="px-4 py-2.5">Grade</th>
-                                      {classDetails.hasSections && (
-                                        <th className="px-4 py-2.5">Section</th>
-                                      )}
-                                      <th className="px-4 py-2.5 text-right">Status</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-gray-100">
-                                    {filteredRecords.map((rec) => (
-                                      <tr key={rec.id} className="hover:bg-gray-50/70">
-                                        <td className="px-4 py-2.5 font-mono text-gray-500">{rec.studentCode}</td>
-                                        <td className="px-4 py-2.5 font-semibold text-gray-900">{rec.studentName}</td>
-                                        <td className="px-4 py-2.5 text-gray-600">{rec.grade}</td>
-                                        {classDetails.hasSections && (
-                                          <td className="px-4 py-2.5">
-                                            <span className="inline-block rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                                              {rec.sectionName || "Unassigned"}
-                                            </span>
-                                          </td>
-                                        )}
-                                        <td className="px-4 py-2.5 text-right">
-                                          <span
-                                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                                              STATUS_BADGE[rec.status] || "bg-gray-100 text-gray-700 border-gray-200"
-                                            }`}
-                                          >
-                                            {rec.status}
-                                          </span>
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            )}
+                        {allSessions.length > SESSIONS_PER_PAGE && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-xs text-gray-500">
+                            <span>
+                              Showing sessions <strong className="text-gray-700">{sessionStart + 1}</strong>–
+                              <strong className="text-gray-700">{Math.min(sessionStart + SESSIONS_PER_PAGE, allSessions.length)}</strong> of{" "}
+                              <strong className="text-gray-700">{allSessions.length}</strong>
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => { setSessionPage((p) => Math.max(1, p - 1)); setExpandedSessionId(undefined); }}
+                                disabled={safeSessionPage <= 1}
+                                className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+                              >
+                                Previous
+                              </button>
+                              <span className="px-1.5 font-semibold text-gray-700">
+                                Page {safeSessionPage} of {totalSessionPages}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => { setSessionPage((p) => Math.min(totalSessionPages, p + 1)); setExpandedSessionId(undefined); }}
+                                disabled={safeSessionPage >= totalSessionPages}
+                                className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 font-semibold text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+                              >
+                                Next
+                              </button>
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
                 </>
               ) : null}
             </div>

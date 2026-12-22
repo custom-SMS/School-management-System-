@@ -6,6 +6,7 @@ import { toast } from 'react-toastify';
 import { showConfirmDialog, showDangerConfirmDialog } from '../../utils/sweetAlert';
 import { useBranch } from '../../hooks/useBranch';
 import { useAuth } from '../../hooks/useAuth';
+import { useSettings } from '../../hooks/useSettings';
 import { useSubmissionWindows } from '../../hooks/useSubmissionWindows';
 import SubmissionClosedBanner from '../../components/SubmissionClosedBanner';
 import { printReportCard } from '../../utils/printReportCard';
@@ -325,6 +326,7 @@ export default function HomeroomGradeReview() {
   const sectionId = params.get('sectionId');
   const { activeSemester, selectedBranchId } = useBranch();
   const { user } = useAuth();
+  const { branding, logoUrl, grading } = useSettings();
   const { homeroomSubmissionOpen, loaded: submissionStatusLoaded } = useSubmissionWindows();
   const canSubmitToAdmin = homeroomSubmissionOpen || user?.role === 'SuperAdmin' || user?.role === 'Admin';
 
@@ -400,11 +402,16 @@ export default function HomeroomGradeReview() {
     try {
       toast.info('Loading dynamic landscape report card…');
       const res = await axios.get(`/report-cards/full/${studentId}/${activeYear.id}`);
-      printReportCard({ reportCardData: res.data });
+      printReportCard({
+        reportCardData: res.data,
+        branding,
+        logoUrl,
+        passMark: grading?.passMark ?? 50,
+      });
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to load report card for printing.');
     }
-  }, [activeYear]);
+  }, [activeYear, branding, logoUrl, grading?.passMark]);
 
   const handleApproveAndSave = useCallback(async (studentId) => {
     const { student, grades, rc } = studentMap[studentId] || {};
