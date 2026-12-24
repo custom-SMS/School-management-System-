@@ -71,7 +71,7 @@ router.get('/', verifyToken, setCacheResource('semesters'), globalCacheMiddlewar
  *       500:
  *         description: Server error
  */
-router.post('/', verifyToken, checkPermission('manage_academic_year'), invalidateResource('semesters'), createAcademicYear);
+router.post('/', verifyToken, checkPermission('manage_academic_year'), invalidateResource('semesters'), invalidateResource('classrooms'), createAcademicYear);
 
 /**
  * @swagger
@@ -95,11 +95,11 @@ router.post('/', verifyToken, checkPermission('manage_academic_year'), invalidat
  *       404:
  *         description: Academic year not found
  */
-router.patch('/:id/active', verifyToken, checkPermission('manage_academic_year'), invalidateResource('semesters'), setActiveAcademicYear);
+router.patch('/:id/active', verifyToken, checkPermission('manage_academic_year'), invalidateResource('semesters'), invalidateResource('classrooms'), setActiveAcademicYear);
 
 // Copy classes, sections, subjects, teacher assignments and configurations from
 // an existing year.  It is idempotent and never copies student records.
-router.post('/:id/clone-structure', verifyToken, checkPermission('manage_academic_year'), cloneAcademicYearStructure);
+router.post('/:id/clone-structure', verifyToken, checkPermission('manage_academic_year'), invalidateResource('classrooms'), cloneAcademicYearStructure);
 
 /**
  * @swagger

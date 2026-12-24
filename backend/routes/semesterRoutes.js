@@ -37,6 +37,7 @@ router.post(
   verifyToken,
   checkPermission('manage_academic_year'),
   invalidateResource('semesters'),
+  invalidateResource('classrooms'),
   seedSemesters
 );
 
@@ -49,6 +50,7 @@ router.patch(
   verifyToken,
   checkRole(['SuperAdmin']),
   invalidateResource('semesters'),
+  invalidateResource('classrooms'),
   setActiveSemester
 );
 
@@ -62,6 +64,7 @@ router.patch(
   verifyToken,
   checkPermission('manage_academic_year'),
   invalidateResource('semesters'),
+  invalidateResource('classrooms'),
   updateSemester
 );
 
