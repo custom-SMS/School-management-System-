@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import TeacherLayout from '../../components/TeacherLayout';
 import { useTeacherTimetableQuery } from '../../queries/teacherPortalQueries';
 
@@ -37,6 +37,9 @@ export default function TeacherTimetable() {
 
   const slots = data?.timetable || [];
   const academicYear = data?.academicYear || null;
+
+  const todayName = ALL_DAYS[(new Date().getDay() + 6) % 7];
+  const [selectedDay, setSelectedDay] = useState(() => (BASE_DAYS.includes(todayName) ? todayName : 'Monday'));
 
   // Index slots by "Day|HH:00" as arrays so multiple sections/slots in the same hour all render,
   // and dynamically include any extra days (e.g. Saturday) or hours (e.g. 07:00, 16:00) present in data.
@@ -102,8 +105,81 @@ export default function TeacherTimetable() {
             <p className="mt-1 text-sm text-slate-400">The server may be unavailable. Please refresh the page or try again later.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] border-collapse">
+          <>
+            {/* Mobile compact day-by-day view (no horizontal scrolling) */}
+            <div className="md:hidden">
+              <div className="mb-4 flex gap-1.5 overflow-x-auto pb-1">
+                {days.map((d) => {
+                  const active = (days.includes(selectedDay) ? selectedDay : days[0]) === d;
+                  const count = hours.reduce((sum, h) => sum + (grid[`${d}|${h}`]?.length || 0), 0);
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setSelectedDay(d)}
+                      className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                        active
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      <span>{d.slice(0, 3)}</span>
+                      {count > 0 && (
+                        <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-white text-slate-700'}`}>
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(() => {
+                const activeDay = days.includes(selectedDay) ? selectedDay : days[0];
+                const daySlots = hours.flatMap((h) =>
+                  (grid[`${activeDay}|${h}`] || []).map((slot) => ({ ...slot, _hour: h }))
+                );
+
+                if (daySlots.length === 0) {
+                  return (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-10 text-center">
+                      <p className="text-sm font-semibold text-slate-500">No classes scheduled for {activeDay}</p>
+                      <p className="mt-1 text-xs text-slate-400">Select another day above to view its periods.</p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-2.5">
+                    {daySlots.map((slot) => {
+                      const tone = gradeTone(slot.class?.name);
+                      return (
+                        <div key={slot.id} className={`flex items-center gap-3 rounded-xl ${tone.bg} p-3`}>
+                          <span className={`h-10 w-1 shrink-0 rounded-full ${tone.bar}`} />
+                          <div className="min-w-0 flex-1">
+                            <div className={`truncate text-[11px] font-bold uppercase tracking-wide ${tone.text}`}>
+                              {slot.subject?.name || 'Class'}
+                            </div>
+                            <div className="truncate text-sm font-bold text-slate-900">
+                              {slot.class?.name}{slot.section?.name ? ` (${slot.section.name})` : ''}
+                            </div>
+                            {slot.room && <div className="truncate text-xs text-slate-500">Room {slot.room}</div>}
+                          </div>
+                          <div className="shrink-0 rounded-lg bg-white/80 px-2.5 py-1.5 text-right text-[11px] font-bold text-slate-700 shadow-xs">
+                            <div>{slot.startTime || slot._hour}</div>
+                            {slot.endTime && <div className="text-[10px] font-medium text-slate-400">{slot.endTime}</div>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Desktop weekly grid */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full min-w-[820px] border-collapse">
               <thead>
                 <tr>
                   <th className="w-20 border-b border-slate-100 p-2"></th>
@@ -145,34 +221,35 @@ export default function TeacherTimetable() {
                   </tr>
                 ))}
               </tbody>
-            </table>
-          </div>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {/* Legend + summary */}
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[1fr_2fr]">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="mt-6 grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-[1fr_2fr]">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <h3 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-400">Color Code by Grade</h3>
-          <div className="space-y-2 text-sm">
-            <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-purple-500" /> KG &amp; Grade 1–8 Classes</div>
-            <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-blue-500" /> Grade 9–10 Classes</div>
-            <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-amber-500" /> Grade 11 Classes</div>
-            <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-emerald-500" /> Grade 12 Classes</div>
+          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-1 sm:text-sm">
+            <div className="flex items-center gap-2"><span className="h-3 w-3 shrink-0 rounded-full bg-purple-500" /> KG &amp; Grade 1–8</div>
+            <div className="flex items-center gap-2"><span className="h-3 w-3 shrink-0 rounded-full bg-blue-500" /> Grade 9–10</div>
+            <div className="flex items-center gap-2"><span className="h-3 w-3 shrink-0 rounded-full bg-amber-500" /> Grade 11</div>
+            <div className="flex items-center gap-2"><span className="h-3 w-3 shrink-0 rounded-full bg-emerald-500" /> Grade 12</div>
           </div>
         </div>
-        <div className="grid grid-cols-3 gap-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-slate-400">Total Slots</div>
-            <div className="mt-1 text-2xl font-black text-slate-900">{totalHours}</div>
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm sm:p-6">
+            <div className="text-[10px] font-semibold uppercase text-slate-400 sm:text-xs">Total Slots</div>
+            <div className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">{totalHours}</div>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-slate-400">Total Sections</div>
-            <div className="mt-1 text-2xl font-black text-slate-900">{sections}</div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm sm:p-6">
+            <div className="text-[10px] font-semibold uppercase text-slate-400 sm:text-xs">Total Sections</div>
+            <div className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">{sections}</div>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-slate-400">Students Impacted</div>
-            <div className="mt-1 text-2xl font-black text-slate-900">{studentsImpacted}</div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm sm:p-6">
+            <div className="text-[10px] font-semibold uppercase text-slate-400 sm:text-xs">Students Impacted</div>
+            <div className="mt-1 text-xl font-black text-slate-900 sm:text-2xl">{studentsImpacted}</div>
           </div>
         </div>
       </div>
