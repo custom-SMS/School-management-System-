@@ -107,10 +107,11 @@ const globalCacheMiddleware = async (req, res, next) => {
     // Capture JSON response.
     const originalJson = res.json.bind(res);
     res.json = async (payload) => {
-      console.log(`[Redis Cache] MISS for key: ${key}, caching response.`);
       if (res.headersSent) return originalJson(payload);
 
-      if (isProbablyJsonResponse(payload)) {
+      // Only cache successful 2xx responses; never cache 4xx/5xx error payloads as 200 OK.
+      if (res.statusCode >= 200 && res.statusCode < 300 && isProbablyJsonResponse(payload)) {
+        console.log(`[Redis Cache] MISS for key: ${key}, caching response.`);
         try {
           const serialized = JSON.stringify(payload);
           // Skip caching oversized responses (> 512 KB) to prevent V8 heap spikes on 512 MB containers

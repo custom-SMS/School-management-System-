@@ -2,18 +2,35 @@ import { useMemo } from 'react';
 import TeacherLayout from '../../components/TeacherLayout';
 import { useTeacherTimetableQuery } from '../../queries/teacherPortalQueries';
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-const HOURS = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00'];
+const BASE_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+const ALL_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const BASE_HOURS = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00'];
 
 // Pick a swatch colour by grade number for the block.
 const gradeTone = (name) => {
   const n = Number(String(name || '').match(/\d+/)?.[0]) || 0;
+  if (n <= 8) return { bar: 'bg-purple-500', bg: 'bg-purple-50', text: 'text-purple-700' };
   if (n <= 10) return { bar: 'bg-blue-500', bg: 'bg-blue-50', text: 'text-blue-700' };
   if (n === 11) return { bar: 'bg-amber-500', bg: 'bg-amber-50', text: 'text-amber-700' };
   return { bar: 'bg-emerald-500', bg: 'bg-emerald-50', text: 'text-emerald-700' };
 };
 
-const toHourKey = (t) => String(t || '').slice(0, 2) + ':00';
+const normalizeDay = (day) => {
+  const raw = String(day || '').trim().toLowerCase();
+  if (!raw) return '';
+  return ALL_DAYS.find((d) => d.toLowerCase() === raw || d.slice(0, 3).toLowerCase() === raw) || String(day).trim();
+};
+
+const toHourKey = (t) => {
+  const raw = String(t || '').trim();
+  const match = raw.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  if (!match) return raw ? `${raw.slice(0, 2).padStart(2, '0')}:00` : '';
+  let hour = Number(match[1]);
+  const meridiem = match[3]?.toUpperCase();
+  if (meridiem === 'PM' && hour < 12) hour += 12;
+  if (meridiem === 'AM' && hour === 12) hour = 0;
+  return `${String(hour).padStart(2, '0')}:00`;
+};
 
 export default function TeacherTimetable() {
   const { data, isLoading: loading, isError: error } = useTeacherTimetableQuery();
@@ -21,13 +38,31 @@ export default function TeacherTimetable() {
   const slots = data?.timetable || [];
   const academicYear = data?.academicYear || null;
 
-  // Index slots by "Day|HH:00".
-  const grid = useMemo(() => {
+  // Index slots by "Day|HH:00" as arrays so multiple sections/slots in the same hour all render,
+  // and dynamically include any extra days (e.g. Saturday) or hours (e.g. 07:00, 16:00) present in data.
+  const { grid, days, hours } = useMemo(() => {
     const map = {};
+    const daySet = new Set(BASE_DAYS);
+    const hourSet = new Set(BASE_HOURS);
+
     slots.forEach((s) => {
-      map[`${s.dayOfWeek}|${toHourKey(s.startTime)}`] = s;
+      const day = normalizeDay(s.dayOfWeek);
+      const hour = toHourKey(s.startTime);
+      if (!day || !hour) return;
+      daySet.add(day);
+      hourSet.add(hour);
+      const key = `${day}|${hour}`;
+      if (!map[key]) map[key] = [];
+      map[key].push(s);
     });
-    return map;
+
+    const orderedDays = [
+      ...ALL_DAYS.filter((d) => daySet.has(d)),
+      ...Array.from(daySet).filter((d) => !ALL_DAYS.includes(d)),
+    ];
+    const orderedHours = Array.from(hourSet).sort();
+
+    return { grid: map, days: orderedDays, hours: orderedHours };
   }, [slots]);
 
   const totalHours = slots.length;
@@ -72,31 +107,37 @@ export default function TeacherTimetable() {
               <thead>
                 <tr>
                   <th className="w-20 border-b border-slate-100 p-2"></th>
-                  {DAYS.map((d) => (
+                  {days.map((d) => (
                     <th key={d} className="border-b border-slate-100 p-3 text-center text-xs font-bold uppercase tracking-wide text-slate-500">{d}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {HOURS.map((h) => (
+                {hours.map((h) => (
                   <tr key={h}>
                     <td className="border-r border-slate-100 p-2 align-top text-xs font-semibold text-slate-400">{h}</td>
-                    {DAYS.map((d) => {
-                      const slot = grid[`${d}|${h}`];
-                      if (h === '12:00') {
+                    {days.map((d) => {
+                      const cellSlots = grid[`${d}|${h}`] || [];
+                      if (h === '12:00' && cellSlots.length === 0) {
                         return <td key={d} className="border border-slate-50 p-1"><div className="rounded-md bg-slate-50 py-4 text-center text-[10px] font-bold uppercase tracking-widest text-slate-300">Lunch</div></td>;
                       }
-                      if (!slot) return <td key={d} className="border border-slate-50 p-1 h-16"></td>;
-                      const tone = gradeTone(slot.class?.name);
+                      if (cellSlots.length === 0) return <td key={d} className="border border-slate-50 p-1 h-16"></td>;
                       return (
                         <td key={d} className="border border-slate-50 p-1 align-top">
-                          <div className={`flex h-full gap-2 rounded-lg ${tone.bg} p-2`}>
-                            <span className={`w-1 rounded-full ${tone.bar}`} />
-                            <div className="min-w-0">
-                              <div className={`truncate text-[10px] font-bold uppercase ${tone.text}`}>{slot.subject?.name || 'Class'}</div>
-                              <div className="truncate text-sm font-bold text-slate-900">{slot.class?.name}</div>
-                              {slot.room && <div className="truncate text-xs text-slate-400">Room {slot.room}</div>}
-                            </div>
+                          <div className="space-y-1">
+                            {cellSlots.map((slot) => {
+                              const tone = gradeTone(slot.class?.name);
+                              return (
+                                <div key={slot.id} className={`flex h-full gap-2 rounded-lg ${tone.bg} p-2`}>
+                                  <span className={`w-1 rounded-full ${tone.bar}`} />
+                                  <div className="min-w-0">
+                                    <div className={`truncate text-[10px] font-bold uppercase ${tone.text}`}>{slot.subject?.name || 'Class'}</div>
+                                    <div className="truncate text-sm font-bold text-slate-900">{slot.class?.name}</div>
+                                    {slot.room && <div className="truncate text-xs text-slate-400">Room {slot.room}</div>}
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </td>
                       );
@@ -114,6 +155,7 @@ export default function TeacherTimetable() {
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-400">Color Code by Grade</h3>
           <div className="space-y-2 text-sm">
+            <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-purple-500" /> KG &amp; Grade 1–8 Classes</div>
             <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-blue-500" /> Grade 9–10 Classes</div>
             <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-amber-500" /> Grade 11 Classes</div>
             <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-full bg-emerald-500" /> Grade 12 Classes</div>

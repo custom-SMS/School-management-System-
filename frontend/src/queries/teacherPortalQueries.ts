@@ -31,12 +31,13 @@ export function useTeacherTimetableQuery() {
   return useQuery({
     queryKey: ['teacher', 'timetable'],
     queryFn: async () => {
-      const res = await api.get('/timetables/teacher/me');
+      const res = await api.get('/timetables/teacher/me', { skipGlobalErrorToast: true } as any);
       return res.data;
     },
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
-    retry: 1,
+    retry: 3,
+    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 8000),
     refetchOnWindowFocus: false,
   });
 }

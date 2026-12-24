@@ -278,52 +278,81 @@ const getTeacherTimetable = async (req, res) => {
       return res.status(404).json({ message: 'No active academic year found.' });
     }
 
-    // Collect class IDs and section IDs associated with this teacher
-    const classIds = [];
-    const sectionIds = [];
+    // Collect exact (classId, sectionId, subjectId) teaching conditions for this teacher
+    // so we only return this teacher's own classes rather than all subjects in the grade.
+    const targetConditions = [];
+    const seenConditionKeys = new Set();
 
-    // 1. Direct class teacher
-    const classes = await prisma.class.findMany({
-      where: { teacherId: teacher.id, academicYearId: activeYear.id }
-    });
-    classes.forEach(c => classIds.push(c.id));
+    const addSubjectCondition = (classId, subjectId, sectionId = null) => {
+      if (!classId || !subjectId) return;
+      const key = `${classId}|${subjectId}|${sectionId || '*'}`;
+      if (seenConditionKeys.has(key)) return;
+      seenConditionKeys.add(key);
 
-    // 2. Teacher assignments
+      if (sectionId) {
+        targetConditions.push({
+          classId,
+          subjectId,
+          OR: [{ sectionId }, { sectionId: null }]
+        });
+      } else {
+        targetConditions.push({ classId, subjectId });
+      }
+    };
+
+    // 1. Teacher assignments (subject-specific assignments)
     const assignments = await prisma.teacherAssignment.findMany({
       where: { teacherId: teacher.id, academicYearId: activeYear.id }
     });
     assignments.forEach(a => {
-      if (a.classId) classIds.push(a.classId);
-      if (a.sectionId) sectionIds.push(a.sectionId);
+      if (a.classId && a.subjectId) {
+        addSubjectCondition(a.classId, a.subjectId, a.sectionId || null);
+      }
     });
 
-    // 3. Homeroom sections
-    const homeroomSections = await prisma.section.findMany({
-      where: { homeroomTeacherId: teacher.id, academicYearId: activeYear.id }
-    });
-    homeroomSections.forEach(s => {
-      sectionIds.push(s.id);
-      if (s.classId) classIds.push(s.classId);
-    });
-
-    // 4. Class subjects
+    // 2. Class subjects (subject teacher links)
     const classSubjects = await prisma.classSubject.findMany({
       where: { teacherId: teacher.id }
     });
     classSubjects.forEach(cs => {
-      if (cs.classId) classIds.push(cs.classId);
+      if (cs.classId && cs.subjectId) {
+        addSubjectCondition(cs.classId, cs.subjectId, null);
+      }
     });
 
-    const uniqueClassIds = [...new Set(classIds)];
-    const uniqueSectionIds = [...new Set(sectionIds)];
+    // 3. Fallback only if teacher has no subject-specific assignments (e.g. single-teacher homeroom class)
+    if (targetConditions.length === 0) {
+      const fallbackClassIds = new Set();
+      const fallbackSectionIds = new Set();
+
+      const classes = await prisma.class.findMany({
+        where: { teacherId: teacher.id, academicYearId: activeYear.id }
+      });
+      classes.forEach(c => fallbackClassIds.add(c.id));
+
+      const homeroomSections = await prisma.section.findMany({
+        where: { homeroomTeacherId: teacher.id, academicYearId: activeYear.id }
+      });
+      homeroomSections.forEach(s => {
+        fallbackSectionIds.add(s.id);
+      });
+
+      assignments.forEach(a => {
+        if (a.sectionId) fallbackSectionIds.add(a.sectionId);
+        else if (a.classId) fallbackClassIds.add(a.classId);
+      });
+
+      if (fallbackClassIds.size > 0) {
+        targetConditions.push({ classId: { in: Array.from(fallbackClassIds) } });
+      }
+      if (fallbackSectionIds.size > 0) {
+        targetConditions.push({ sectionId: { in: Array.from(fallbackSectionIds) } });
+      }
+    }
 
     const activeSemester = await prisma.semester.findFirst({
       where: { isActive: true, academicYearId: activeYear.id }
     });
-
-    const targetConditions = [];
-    if (uniqueClassIds.length) targetConditions.push({ classId: { in: uniqueClassIds } });
-    if (uniqueSectionIds.length) targetConditions.push({ sectionId: { in: uniqueSectionIds } });
 
     // Fallback: if teacher has no explicit assignments yet, return empty list
     if (targetConditions.length === 0) {
